@@ -95,6 +95,12 @@ def format_onsite_metrics_for_prompt(metrics: Optional[Dict[str, Any]], onsite_m
         f"N-gon {metrics.get('ngon_ratio', 0)}% | 非流形边 {metrics.get('non_manifold_edges', 0)} 条{nm_warn}"
     )
 
+    hidden_planes = metrics.get("hidden_ref_planes") or []
+    if hidden_planes:
+        lines.append(
+            f"- 场景清理提示: ⚠️ 检测到疑似残留参考图底板 ({', '.join(hidden_planes)})，系统渲染白模时已自动隐藏以免遮挡主体。"
+        )
+
     if metrics.get("draft_status") == "ok":
         lines.append(
             f"- 初稿→终稿演进: 初稿 {metrics.get('draft_poly_count', 0):,} 面 ({metrics.get('draft_mesh_count', 0)} 对象) "

@@ -47,6 +47,23 @@ def _setup_workbench_render(res: int = 1024):
     shading.cavity_valley_factor = 0.8
 
 
+def _detect_and_hide_ref_planes(mesh_objs):
+    """检测并隐藏建模残留的垂直参考图底板（兼容旋转后的世界空间包围盒），避免遮挡主体模型"""
+    hidden = []
+    for obj in mesh_objs:
+        if len(obj.data.polygons) > 64:
+            continue
+        local_dims = sorted([obj.dimensions.x, obj.dimensions.y, obj.dimensions.z])
+        world_zs = [(obj.matrix_world @ Vector(c)).z for c in obj.bound_box]
+        world_height = max(world_zs) - min(world_zs) if world_zs else 0.0
+        # 极薄（局部最小边 < 2cm）、尺寸较大（局部最大边 > 0.5m）且世界空间竖直高度 > 0.4m（排除水平地台）
+        if local_dims[0] < 0.02 and local_dims[2] > 0.5 and world_height > 0.4:
+            obj.hide_render = True
+            obj.hide_viewport = True
+            hidden.append(obj.name)
+    return hidden
+
+
 def _collect_mesh_metrics(mesh_objs):
     total_verts = 0
     total_polys = 0
@@ -205,16 +222,23 @@ def main():
             return
 
         final_metrics, center, radius = _collect_mesh_metrics(mesh_objs)
+        hidden_ref_planes = _detect_and_hide_ref_planes(mesh_objs)
+        visible_meshes = [o for o in mesh_objs if not o.hide_render]
+        if hidden_ref_planes and visible_meshes:
+            # 隐藏参考图底板后重新计算居中包围盒，防止相机因超大底板被拉远
+            _, center, radius = _collect_mesh_metrics(visible_meshes)
+        final_metrics["hidden_ref_planes"] = hidden_ref_planes
         final_metrics["fbx_file"] = os.path.basename(final_fbx)
         final_metrics["fbx_size_mb"] = round(os.path.getsize(final_fbx) / (1024 * 1024), 2)
-        _assign_clay_materials(mesh_objs)
+        _assign_clay_materials(visible_meshes or mesh_objs)
         cam = _create_camera(center, radius)
 
-        # 渲染 3 个白模等距视角
+        # 渲染 4 个等距白模视角（覆盖 360° 四个象限，避免模型朝向不同导致漏拍）
         views = [
             ("1_终稿主视角白模.png", -45.0, 30.0),
             ("2_终稿背面视角白模.png", 135.0, 30.0),
             ("3_终稿侧视角白模.png", 45.0, 28.0),
+            ("6_终稿另一侧视角白模.png", -135.0, 28.0),
         ]
         for fname, az, el in views:
             out_path = os.path.join(renders_dir, fname)
@@ -223,12 +247,12 @@ def main():
             result["renders"][fname] = out_path
 
         # 渲染第 4 张：主视角白模 + 线框叠加（Wireframe Modifier）
-        wire_thickness = max(0.0005, radius * 0.0022)
-        for obj in mesh_objs:
+        wire_thickness = max(0.001, radius * 0.0032)
+        for obj in (visible_meshes or mesh_objs):
             mod = obj.modifiers.new(name="OnsiteWireframe", type="WIREFRAME")
             mod.thickness = wire_thickness
             mod.use_replace = False
-            mod.use_even_offset = True
+            mod.use_even_offset = False
             mod.material_offset = 1
         wire_out = os.path.join(renders_dir, "4_终稿主视角线框.png")
         _aim_camera(cam, center, radius, -45.0, 30.0)

@@ -245,7 +245,9 @@ class DualTrackEvaluator:
         """现场考察白模自动评分：自动触发 Blender 白模/线框渲染 + 分班考题对照评分"""
         onsite_meta = work.get("onsite_meta") or {}
         metrics = work.get("fbx_metrics")
-        if not self.skip_fbx and (not metrics or metrics.get("status") != "ok"):
+        renders_dir = onsite_meta.get("renders_dir", "")
+        missing_fourth_view = bool(renders_dir) and not os.path.exists(os.path.join(renders_dir, "6_终稿另一侧视角白模.png"))
+        if not self.skip_fbx and (clear_teacher_override or missing_fourth_view or not metrics or metrics.get("status") != "ok"):
             logger.info(f"  [现场出图与体检] Blender 正在渲染 {work['folder_name']} ...")
             metrics = render_and_inspect_onsite(onsite_meta)
             self.storage.save_fbx_metrics(work["work_id"], metrics)

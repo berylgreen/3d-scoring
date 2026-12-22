@@ -465,6 +465,7 @@ def find_effect_images(folder_path: str, track: str = "individual", onsite_meta:
             str(renders_dir / "3_终稿侧视角白模.png") if (renders_dir / "3_终稿侧视角白模.png").exists() else "",
             str(renders_dir / "4_终稿主视角线框.png") if (renders_dir / "4_终稿主视角线框.png").exists() else "",
             str(renders_dir / "5_初稿对比白模.png") if (renders_dir / "5_初稿对比白模.png").exists() else "",
+            str(renders_dir / "6_终稿另一侧视角白模.png") if (renders_dir / "6_终稿另一侧视角白模.png").exists() else "",
         ]
         return [
             {

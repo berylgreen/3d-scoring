@@ -128,7 +128,7 @@ onsite:
       desc: "按要求提交初稿与终稿（含未三角化FBX与MAX），初稿到终稿演进合理自然"
   # 现场考察自动渲染视图槽位（由 Blender 5.3 自动生成 + 0号考题参考图）
   image_slots:
-    fixed_count: 6
+    fixed_count: 7
     dynamic_extra: false
     labels:
       - "0_考题参考图"
@@ -137,6 +137,7 @@ onsite:
       - "3_终稿侧视角白模"
       - "4_终稿主视角线框"
       - "5_初稿对比白模"
+      - "6_终稿另一侧视角白模"
   # 分班考题参考图与构件清单
   class_exams:
     "1班":
