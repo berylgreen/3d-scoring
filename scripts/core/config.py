@@ -60,7 +60,8 @@ class Settings:
         data_dir_raw = str(get_cfg("DATA_DIR", "data"))
         data_dir_path = Path(data_dir_raw)
         if data_dir_path.is_absolute():
-            self.DATA_DIR = data_dir_path.resolve()
+            # 保留映射盘符 (如 Z:\...)，避免 .resolve() 展开为 UNC 路径触发 Python 3.13 SMB mkdir WinError 183
+            self.DATA_DIR = Path(os.path.normpath(str(data_dir_path)))
         else:
             self.DATA_DIR = (self.PROJECT_ROOT / data_dir_path).resolve()
 
@@ -127,14 +128,15 @@ class Settings:
         self.WEB_DIR = self.PROJECT_ROOT / "web"
 
     def get_allowed_roots(self) -> list[Path]:
-        """返回允许 Web 端 os.startfile 访问的目录白名单"""
-        return [
-            self.DATA_DIR.resolve(),
-            self.INDIVIDUAL_WORKS_DIR.resolve(),
-            self.GROUP_WORKS_DIR.resolve(),
-            self.ONSITE_WORKS_DIR.resolve(),
-            self.WORKS_ROOT_DIR.resolve(),
-        ]
+        """返回允许 Web 端 os.startfile 访问的目录白名单（同时兼容盘符与 UNC 展开路径）"""
+        roots = []
+        for p in (self.DATA_DIR, self.INDIVIDUAL_WORKS_DIR, self.GROUP_WORKS_DIR, self.ONSITE_WORKS_DIR, self.WORKS_ROOT_DIR):
+            roots.append(Path(os.path.normpath(str(p))))
+            try:
+                roots.append(p.resolve())
+            except Exception:
+                pass
+        return roots
 
 
 # 全局单例

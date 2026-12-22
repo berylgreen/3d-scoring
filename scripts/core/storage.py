@@ -8,6 +8,7 @@ SQLite 双轨制评分存储层
 """
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -16,6 +17,28 @@ from typing import Any, Dict, List, Optional
 
 from core.config import settings
 from core.logger import logger
+
+
+def _safe_makedirs(path: Path):
+    """兼容 Windows SMB 网络盘的安全建目录，避免 Python 3.13 WinError 183"""
+    if not os.path.isdir(str(path)):
+        try:
+            os.makedirs(str(path), exist_ok=True)
+        except FileExistsError:
+            pass
+
+
+def _is_network_path(path: Path) -> bool:
+    s = str(path)
+    if s.startswith("\\\\"):
+        return True
+    try:
+        resolved = str(path.resolve())
+        if resolved.startswith("\\\\"):
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def _now_iso() -> str:
@@ -30,14 +53,17 @@ def make_work_id(track: str, folder_name: str) -> str:
 class ScoringStorage:
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = Path(db_path) if db_path else settings.DB_PATH
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._is_smb = _is_network_path(self.db_path)
+        _safe_makedirs(self.db_path.parent)
         self._init_schema()
 
     @contextmanager
     def _connect(self):
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
+        # SMB 网络盘上使用 DELETE 日志模式，防止 WAL -shm 共享内存锁损坏；本地盘使用 WAL
+        journal_mode = "DELETE" if self._is_smb else "WAL"
+        conn.execute(f"PRAGMA journal_mode={journal_mode};")
         conn.execute("PRAGMA foreign_keys=ON;")
         try:
             yield conn

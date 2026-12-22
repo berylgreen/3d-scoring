@@ -338,6 +338,8 @@ def api_video(work_id):
 
 
 if __name__ == "__main__":
+    import threading
     print(f"Starting 3D Scoring Web UI | Rubric: {settings.RUBRIC.name} | http://{settings.WEB_HOST}:{settings.WEB_PORT}")
-    sync_disk_to_db()
+    # 后台异步同步目录，确保 Web 服务秒级就绪不阻塞端口绑定
+    threading.Thread(target=sync_disk_to_db, daemon=True).start()
     app.run(host=settings.WEB_HOST, port=settings.WEB_PORT, debug=settings.WEB_DEBUG)
