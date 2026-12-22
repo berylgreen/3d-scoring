@@ -4,131 +4,131 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>作品详情</title>
-    <link
-        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;700&display=swap"
-        rel="stylesheet">
+    <title>作品详情评审</title>
     <link rel="stylesheet" href="/static/style.css">
+    <style>
+        .fbx-card { background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px; margin: 14px 0; font-size: 0.88rem; }
+        .fbx-card h4 { margin: 0 0 8px 0; display: flex; justify-content: space-between; align-items: center; }
+        .fbx-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+        .fbx-metric { display: flex; justify-content: space-between; }
+        .fbx-warn { color: #f0883e; font-weight: 600; }
+        .fbx-ok { color: #3fb950; font-weight: 600; }
+        .ai-diff-note { font-size: 0.82rem; color: var(--text-secondary); margin-top: 4px; }
+        .effect-images-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+        @media (max-width: 1100px) { .effect-images-grid { grid-template-columns: repeat(2, 1fr); } }
+    </style>
 </head>
 
 <body class="detail-page">
     <div class="nav-bar">
         <div class="nav-left">
-            <!-- 全局导航标签 -->
             <div class="nav-tabs-inline" style="display:flex; gap:15px; margin-right:20px;">
-                <a href="/"
-                    style="color:var(--text-secondary); text-decoration:none; padding:4px 8px; border-radius:4px; transition:background 0.2s;"
-                    onmouseover="this.style.background='rgba(255,255,255,0.1)'"
-                    onmouseout="this.style.background='transparent'">📦 作品列表</a>
-                <a href="/students"
-                    style="color:var(--text-secondary); text-decoration:none; padding:4px 8px; border-radius:4px; transition:background 0.2s;"
-                    onmouseover="this.style.background='rgba(255,255,255,0.1)'"
-                    onmouseout="this.style.background='transparent'">👤 学生列表</a>
+                <a href="/?track=individual" style="color:var(--text-secondary); text-decoration:none; padding:4px 8px;">👤 个人作品</a>
+                <a href="/?track=group" style="color:var(--text-secondary); text-decoration:none; padding:4px 8px;">👥 小组整合</a>
+                <a href="/students" style="color:var(--text-secondary); text-decoration:none; padding:4px 8px;">📊 学生总成绩</a>
             </div>
             <span style="color:var(--border-color); margin-right:15px;">|</span>
-            <button class="btn btn-nav" onclick="prevGroup()">上一个</button>
-            <button class="btn btn-nav" onclick="nextGroup()">下一个</button>
+            <button class="btn btn-nav" onclick="prevWork()">上一个</button>
+            <button class="btn btn-nav" onclick="nextWork()">下一个</button>
         </div>
     </div>
 
     <div class="app-container detail-layout">
-        <!-- Sidebar / Top Info -->
+        <!-- 侧边栏 -->
         <div class="info-sidebar">
-            <h1 id="groupName" class="detail-title">加载中...</h1>
-            <!-- 小标记区域 -->
+            <h1 id="workTitle" class="detail-title">加载中...</h1>
+            <div id="workSubMeta" style="font-size:0.88rem; color:var(--text-secondary); margin-bottom:10px;"></div>
+
             <div id="tagBadges" class="tag-badges">
-                <span id="selfTopicTag" class="tag-badge tag-self-topic hidden" title="自主选题">⭐ 自主选题</span>
-                <span id="usesAiTag" class="tag-badge tag-uses-ai hidden" title="使用了AI工具">🤖 AI辅助</span>
-                <span id="blenderTag" class="tag-badge tag-blender hidden" title="包含Blender源文件">
-                    <svg class="blender-icon" style="width:1.2em;height:1.2em;vertical-align:-0.15em;" viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M12.51 13.214c.046-.8.438-1.506 1.03-2.006a3.424 3.424 0 0 1 2.212-.79c.85 0 1.631.3 2.211.79.592.5.983 1.206 1.028 2.005.045.823-.285 1.586-.865 2.153a3.389 3.389 0 0 1-2.374.938 3.393 3.393 0 0 1-2.376-.938c-.58-.567-.91-1.33-.865-2.152M7.35 14.831c.006.314.106.922.256 1.398a7.372 7.372 0 0 0 1.593 2.757 8.227 8.227 0 0 0 2.787 2.001 8.947 8.947 0 0 0 3.66.76 8.964 8.964 0 0 0 3.657-.772 8.285 8.285 0 0 0 2.785-2.01 7.428 7.428 0 0 0 1.592-2.762 6.964 6.964 0 0 0 .25-3.074 7.123 7.123 0 0 0-1.016-2.779 7.764 7.764 0 0 0-1.852-2.043h.002L13.566 2.55l-.02-.015c-.492-.378-1.319-.376-1.86.002-.547.382-.609 1.015-.123 1.415l-.001.001 3.126 2.543-9.53.01h-.013c-.788.001-1.545.518-1.695 1.172-.154.665.38 1.217 1.2 1.22V8.9l4.83-.01-8.62 6.617-.034.025c-.813.622-1.075 1.658-.563 2.313.52.667 1.625.668 2.447.004L7.414 14s-.069.52-.063.831zm12.09 1.741c-.97.988-2.326 1.548-3.795 1.55-1.47.004-2.827-.552-3.797-1.538a4.51 4.51 0 0 1-1.036-1.622 4.282 4.282 0 0 1 .282-3.519 4.702 4.702 0 0 1 1.153-1.371c.942-.768 2.141-1.183 3.396-1.185 1.256-.002 2.455.41 3.398 1.175.48.391.87.854 1.152 1.367a4.28 4.28 0 0 1 .522 1.706 4.236 4.236 0 0 1-.239 1.811 4.54 4.54 0 0 1-1.035 1.626"/></svg>
-                    Blender作品
-                </span>
+                <span id="trackTag" class="tag-badge"></span>
+                <span id="usesAiTag" class="tag-badge tag-uses-ai hidden">🤖 使用AI辅助</span>
+                <span id="blenderTag" class="tag-badge tag-blender hidden">🟠 Blender源文件</span>
             </div>
+
             <div class="score-display">
                 <span class="label">总分</span>
-                <span class="value" id="groupScore">--</span>
+                <span class="value" id="workScore">--</span>
+                <div id="aiDiffNote" class="ai-diff-note hidden"></div>
                 <div class="edit-actions">
                     <span id="confirmedBadge" class="confirmed-badge hidden">✓ 已确认</span>
                     <span id="unconfirmedBadge" class="unconfirmed-badge hidden">? 未确认</span>
                     <button id="regradeBtn" class="btn btn-primary btn-sm" style="background-color: #8b5cf6;" onclick="regradeAI()">AI重评</button>
                     <button id="editBtn" class="btn btn-primary btn-sm" onclick="toggleEdit()">编辑</button>
-                    <button id="saveBtn" class="btn btn-success btn-sm hidden" onclick="saveChanges()">保存</button>
+                    <button id="saveBtn" class="btn btn-success btn-sm hidden" onclick="saveChanges()">保存并确认</button>
                     <button id="cancelBtn" class="btn btn-secondary btn-sm hidden" onclick="toggleEdit()">取消</button>
                 </div>
             </div>
 
-            {% if course != 'animation' %}
-            <div class="score-display sub-stat"
-                style="margin-top: 10px; padding-top:10px; border-top: 1px dashed #eee;">
-                <span class="label">模型总面数</span>
-                <span class="value" id="polyCountDisplay" style="font-size: 1.5rem; color: #666;">--</span>
-            </div>
-            {% endif %}
-
-            <div class="score-breakdown" id="scoreDimensions">
-                <!-- Score radar/list -->
+            <!-- FBX 客观几何体检卡片 -->
+            <div class="fbx-card" id="fbxCard">
+                <h4>
+                    <span>📐 FBX 几何体检</span>
+                    <button class="btn btn-secondary btn-sm" id="inspectFbxBtn" onclick="inspectFbx()">重新体检</button>
+                </h4>
+                <div id="fbxBody">加载中...</div>
             </div>
 
-            <!-- Max Files Section (侧边栏版本) -->
-            <div id="maxFilesSection" class="sidebar-max-files hidden">
-                <h3>{% if course == 'animation' %}📁 工程文件{% else %}📦 源文件{% endif %}</h3>
-                <div id="maxFilesList" class="max-files-list">
-                    <!-- Max files list -->
-                </div>
-                <!-- 打开文件夹按钮 -->
+            <!-- 动态维度打分区 -->
+            <div class="score-breakdown" id="scoreDimensions"></div>
+
+            <!-- AI 工具使用声明 -->
+            <div class="fbx-card">
+                <h4>
+                    <span>🤖 AI 工具使用声明</span>
+                    <label class="edit-input hidden" style="font-size:0.8rem;cursor:pointer;">
+                        <input type="checkbox" id="usesAiCheckbox"> 标记使用了AI
+                    </label>
+                </h4>
+                <div id="aiDeclarationText" style="color:var(--text-secondary); white-space:pre-wrap;">--</div>
+            </div>
+
+            <!-- 源文件列表 -->
+            <div id="sourceFilesSection" class="sidebar-max-files hidden">
+                <h3>📦 工程源文件</h3>
+                <div id="sourceFilesList" class="max-files-list"></div>
                 <button id="openFolderBtn" class="btn btn-secondary sidebar-action-btn hidden" onclick="openFolder()">
-                    📂 打开文件夹
+                    📂 打开作品文件夹
                 </button>
             </div>
 
             <div class="group-comments">
-                <h3>评语</h3>
-                <p id="groupCommentsDisplay"></p>
-                <textarea id="groupCommentsInput" class="edit-input hidden" rows="5"></textarea>
+                <h3>综合评语</h3>
+                <p id="commentsDisplay" style="white-space:pre-wrap;"></p>
+                <textarea id="commentsInput" class="edit-input hidden" rows="6"></textarea>
             </div>
         </div>
 
-        <!-- Main Content -->
+        <!-- 右侧主内容区 -->
         <div class="main-content">
-            <!-- Effect Images Section (0-3) -->
-            <div id="effectImagesSection" class="section effect-images-section hidden">
-                <h2>作品效果图</h2>
-                <div id="effectImagesGrid" class="effect-images-grid">
-                    <!-- Effect images -->
-                </div>
+            <!-- 效果图区域（个人8槽 / 小组4+动态槽） -->
+            <div id="effectImagesSection" class="section effect-images-section">
+                <h2 id="effectImagesTitle">作品效果图</h2>
+                <div id="effectImagesGrid" class="effect-images-grid"></div>
             </div>
 
-            <!-- Video Section -->
+            <!-- 视频（仅当 Rubric 支持视频时显示） -->
             <div id="videoSection" class="section video-section hidden">
                 <h2>作品视频</h2>
                 <div class="video-wrapper">
-                    <video id="mainVideo" controls preload="auto"></video>
+                    <video id="mainVideo" controls preload="metadata"></video>
                 </div>
             </div>
 
-            <!-- Members Section -->
-            <div class="section members-section">
-                <h2>参与成员</h2>
-                <div id="membersGrid" class="members-grid">
-                    <!-- Member cards -->
-                </div>
+            <!-- 小组成员分工与附加分系数区（仅小组整合轨道显示） -->
+            <div id="membersSection" class="section members-section hidden">
+                <h2>小组成员与附加分分配</h2>
+                <div id="membersGrid" class="members-grid"></div>
             </div>
 
-            <!-- Report Document Section -->
+            <!-- 论述文档 -->
             <div class="section doc-section">
-                <h2>作品报告</h2>
-                <div class="doc-tabs-container" style="margin-bottom: 15px;">
-                    <button class="doc-tab-btn btn btn-primary btn-sm" data-tab="project" onclick="switchDocTab('project')" style="margin-right: 10px;">作品文档</button>
-                    <span id="personalDocTabs"></span>
-                </div>
-                <div id="docContent" class="doc-viewer">
-                    <!-- HTML content from docx -->
-                </div>
+                <h2>课程作品论述文档</h2>
+                <div id="docContent" class="doc-viewer"></div>
             </div>
         </div>
     </div>
 
-    <!-- Lightbox Modal -->
+    <!-- 图片灯箱 -->
     <div id="lightbox" class="lightbox hidden">
         <div class="lightbox-container" id="lightboxContainer">
             <img id="lightboxImg" src="" alt="大图预览">
@@ -136,671 +136,406 @@
         <span class="lightbox-close" onclick="closeLightbox()">&times;</span>
         <button class="lightbox-nav lightbox-prev" onclick="prevImage()">&lt;</button>
         <button class="lightbox-nav lightbox-next" onclick="nextImage()">&gt;</button>
-        <div class="lightbox-hint">滚轮缩放 | 中键拖动 | ←→ 切换</div>
+        <div class="lightbox-hint">滚轮缩放 | 中键拖动 | ←→ 切换 | ESC 退出</div>
         <div class="lightbox-counter" id="lightboxCounter"></div>
     </div>
 
     <script>
-        const targetId = "{{ target_id }}";
-        const courseType = "{{ course }}";
-        let currentData = null;
+        const WORK_ID = "{{ work_id }}";
+        const TRACK = "{{ track }}";
+
+        let currentPayload = null;
+        let activeDimensions = [];
         let isEditing = false;
-        
-        let projectDocHtml = "";
-        let personalDocsHtml = {};
+        let allWorkIds = [];
+        let currentWorkIdx = 0;
 
-        // Lightbox zoom/pan state
-        let lbScale = 1;
-        let lbTranslateX = 0;
-        let lbTranslateY = 0;
-        let isPanning = false;
-        let panStartX = 0;
-        let panStartY = 0;
+        // 灯箱状态
+        let galleryUrls = [];
+        let currentImgIdx = 0;
+        let lbScale = 1, lbTx = 0, lbTy = 0, isPanning = false, panStartX = 0, panStartY = 0;
 
-        // Gallery state
-        let allImages = [];
-        let currentImageIndex = 0;
-
-        // Group navigation state
-        let allGroups = [];
-        let currentGroupIndex = 0;
-
-        // 评分维度中英文映射和顺序
-        let SCORE_KEYS_ORDER = [];
-        if (courseType === 'animation') {
-            SCORE_KEYS_ORDER = [
-                { key: 'creativity', label: '创意与剧本', max: 10 },
-                { key: 'storyboard', label: '分镜与镜头', max: 10 },
-                { key: 'modeling', label: '建模与场景', max: 10 },
-                { key: 'basic_tech', label: '基础动画技术', max: 10 },
-                { key: 'adv_tech', label: '高级动画技术', max: 10 },
-                { key: 'fluency', label: '动画流畅度', max: 10 },
-                { key: 'rendering', label: '材质光影与渲染', max: 10 },
-                { key: 'post_production', label: '剪辑特效与音效配乐', max: 10 },
-                { key: 'visual_quality', label: '整体视觉质量', max: 10 },
-                { key: 'document', label: '文档整理', max: 10 }
-            ];
-        } else if (courseType === '3d_comprehensive') {
-            SCORE_KEYS_ORDER = [
-                { key: 'theme_culture', label: '主题契合与创新创意', max: 20 },
-                { key: 'modeling_topology', label: '三维建模与拓扑结构', max: 20 },
-                { key: 'materials_lighting', label: '材质纹理与灯光渲染', max: 20 },
-                { key: 'innovation_performance', label: '后期制作与视觉表现', max: 20 },
-                { key: 'engineering_document', label: '工程规范与论述文档', max: 20 }
-            ];
-        } else {
-            SCORE_KEYS_ORDER = [
-                { key: 'theme_creativity', label: '主题创意', max: 10 },
-                { key: 'difficulty_workload', label: '难度与工作量', max: 10 },
-                { key: 'modeling_accuracy', label: '建模准确性与完成度', max: 10 },
-                { key: 'model_details', label: '模型细节与表现力', max: 10 },
-                { key: 'topology', label: '拓扑结构合理性', max: 10 },
-                { key: 'materials_textures', label: '材质和贴图', max: 10 },
-                { key: 'uv_mapping', label: '纹理映射/UV展开', max: 10 },
-                { key: 'lighting_rendering', label: '光照渲染', max: 10 },
-                { key: 'visual_quality', label: '整体视觉质量', max: 10 },
-                { key: 'documentation', label: '文档整理', max: 10 }
-            ];
+        function esc(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         }
 
-        async function loadGroupList() {
-            try {
-                const dv = localStorage.getItem('data_version') || '0';
-                const res = await fetch('/api/targets?v=' + dv);
-                const data = await res.json();
-                allGroups = data.data.map(g => g.target_id);
-                currentGroupIndex = allGroups.indexOf(targetId);
-                if (currentGroupIndex === -1) currentGroupIndex = 0;
-            } catch (e) {
-                console.error('Failed to load group list', e);
-            }
+        async function loadWorkList() {
+            const res = await fetch(`/api/works?track=${encodeURIComponent(TRACK)}`);
+            const data = await res.json();
+            allWorkIds = (data.data || []).map(w => w.work_id);
+            currentWorkIdx = Math.max(0, allWorkIds.indexOf(WORK_ID));
         }
 
-        function prevGroup() {
-            if (allGroups.length === 0) return;
-            currentGroupIndex = (currentGroupIndex - 1 + allGroups.length) % allGroups.length;
-            window.location.href = `/detail/${encodeURIComponent(allGroups[currentGroupIndex])}`;
+        function prevWork() {
+            if (!allWorkIds.length) return;
+            const idx = (currentWorkIdx - 1 + allWorkIds.length) % allWorkIds.length;
+            window.location.href = `/detail/${encodeURIComponent(allWorkIds[idx])}`;
         }
 
-        function nextGroup() {
-            if (allGroups.length === 0) return;
-            currentGroupIndex = (currentGroupIndex + 1) % allGroups.length;
-            window.location.href = `/detail/${encodeURIComponent(allGroups[currentGroupIndex])}`;
-        }
-
-        async function openMaxFile(filePath) {
-            try {
-                const res = await fetch('/api/open-file', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ file_path: filePath })
-                });
-                const data = await res.json();
-                if (data.success) {
-                    console.log(data.message);
-                } else {
-                    alert('打开文件失败: ' + (data.error || '未知错误'));
-                }
-            } catch (e) {
-                console.error(e);
-                alert('打开文件失败');
-            }
-        }
-
-        async function openFolder() {
-            if (!currentData || !currentData.target || !currentData.target.folder_path) return;
-            try {
-                const res = await fetch('/api/open-folder', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ folder_path: currentData.target.folder_path })
-                });
-                const data = await res.json();
-                if (data.success) {
-                    console.log(data.message);
-                } else {
-                    alert('打开文件夹失败: ' + (data.error || '未知错误'));
-                }
-            } catch (e) {
-                console.error(e);
-                alert('打开文件夹失败');
-            }
+        function nextWork() {
+            if (!allWorkIds.length) return;
+            const idx = (currentWorkIdx + 1) % allWorkIds.length;
+            window.location.href = `/detail/${encodeURIComponent(allWorkIds[idx])}`;
         }
 
         async function loadDetail() {
-            try {
-                const dv = localStorage.getItem('data_version') || '0';
-                const res = await fetch(`/api/target/${encodeURIComponent(targetId)}?v=` + dv);
-                if (!res.ok) throw new Error("Not found");
-                currentData = await res.json();
-                renderDetail(currentData);
-                
-                // 自动进入编辑态（如果未确认）
-                const info = currentData.target.grading_result?.group_info || {};
-                if (info.confirmed !== 1 && info.confirmed !== true && !isEditing) {
-                    toggleEdit();
-                }
-            } catch (e) {
-                console.error(e);
-                alert("加载作品数据失败");
+            const dv = localStorage.getItem('data_version') || '0';
+            const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}?v=${dv}`);
+            if (!res.ok) {
+                alert('加载作品失败');
+                return;
+            }
+            currentPayload = await res.json();
+            renderDetail(currentPayload);
+            if (!currentPayload.work.confirmed && !isEditing) {
+                toggleEdit();
             }
         }
 
-        function renderDetail(data) {
-            const target = data.target;
-            const info = target.grading_result?.group_info || {};
-            
-            document.getElementById('groupName').innerText = target.name;
-            document.getElementById('groupScore').innerText = Math.round(target.total_score || 0);
-
-            // Poly Count
-            if (document.getElementById('polyCountDisplay')) {
-                const pCount = info.poly_count || 0;
-                document.getElementById('polyCountDisplay').innerText = pCount.toLocaleString();
+        function renderFbxMetrics(metrics) {
+            const box = document.getElementById('fbxBody');
+            if (!metrics) {
+                box.innerHTML = '<span style="color:var(--text-secondary);">尚未执行 FBX 体检，点击右上角按钮立即解析。</span>';
+                return;
             }
-
-            // 自主选题标签
-            const selfTopicTag = document.getElementById('selfTopicTag');
-            if (info.self_selected_topic) {
-                selfTopicTag.classList.remove('hidden');
-            } else {
-                selfTopicTag.classList.add('hidden');
+            if (metrics.status !== 'ok') {
+                box.innerHTML = `<span class="fbx-warn">⚠️ ${esc(metrics.error || metrics.status)}</span>`;
+                return;
             }
-
-            // AI使用小标签
-            const usesAiTag = document.getElementById('usesAiTag');
-            if (info.uses_ai) {
-                usesAiTag.classList.remove('hidden');
-            } else {
-                usesAiTag.classList.add('hidden');
-            }
-
-            // Blender标签
-            const blenderTag = document.getElementById('blenderTag');
-            const hasBlenderFile = data.media.max_files && data.media.max_files.some(f => f.name.toLowerCase().endsWith('.blend'));
-            if (hasBlenderFile || target.is_blender || info.is_blender) {
-                blenderTag.classList.remove('hidden');
-            } else {
-                blenderTag.classList.add('hidden');
-            }
-
-            // 已确认标识
-            const confirmedBadge = document.getElementById('confirmedBadge');
-            const unconfirmedBadge = document.getElementById('unconfirmedBadge');
-            if (info.confirmed === 1 || info.confirmed === true) {
-                confirmedBadge.classList.remove('hidden');
-                if (unconfirmedBadge) unconfirmedBadge.classList.add('hidden');
-            } else {
-                confirmedBadge.classList.add('hidden');
-                if (unconfirmedBadge) unconfirmedBadge.classList.remove('hidden');
-            }
-
-            // Comments
-            let mainComments = info.comments || info.overallComment || '';
-            if (info.individual_comment && (!target.individuals || target.individuals.length === 0)) {
-                mainComments += (mainComments ? '\n\n' : '') + '【个人附加评价】\n' + info.individual_comment;
-            }
-            document.getElementById('groupCommentsDisplay').innerText = mainComments;
-            document.getElementById('groupCommentsInput').value = mainComments;
-
-            // Render Score Dimensions in specified order
-            const scores = info.scores || {};
-            const dims = document.getElementById('scoreDimensions');
-            dims.innerHTML = SCORE_KEYS_ORDER.map(item => {
-                const maxScore = item.max || 10;
-                const v = Math.round(scores[item.key] !== undefined ? scores[item.key] : 0);
-                const pct = Math.min(100, (v / maxScore) * 100);
-                return `
-                <div class="score-row">
-                    <span class="score-key">${item.label}</span>
-                    <span class="score-bar-bg">
-                        <span class="score-bar-fill" style="width: ${pct}%"></span>
-                    </span>
-                    <span class="score-val-display">${v}</span>
-                    <input type="number" class="score-input edit-input hidden" data-key="${item.key}" value="${v}" min="0" max="${maxScore}">
+            const dims = metrics.dimensions_m || [0, 0, 0];
+            const triClass = metrics.tri_ratio > 85 ? 'fbx-warn' : '';
+            const nmClass = metrics.non_manifold_edges > 0 ? 'fbx-warn' : 'fbx-ok';
+            const uvClass = metrics.has_uv ? 'fbx-ok' : 'fbx-warn';
+            box.innerHTML = `
+                <div class="fbx-grid">
+                    <div class="fbx-metric"><span>总面数</span><b>${(metrics.poly_count || 0).toLocaleString()}</b></div>
+                    <div class="fbx-metric"><span>网格对象</span><b>${metrics.mesh_count || 0}</b></div>
+                    <div class="fbx-metric"><span>四边面占比</span><b class="fbx-ok">${metrics.quad_ratio}%</b></div>
+                    <div class="fbx-metric"><span>三角面占比</span><b class="${triClass}">${metrics.tri_ratio}%</b></div>
+                    <div class="fbx-metric"><span>N-gon 面数</span><b>${metrics.ngon_count || 0} (${metrics.ngon_ratio}%)</b></div>
+                    <div class="fbx-metric"><span>非流形边</span><b class="${nmClass}">${metrics.non_manifold_edges || 0}</b></div>
+                    <div class="fbx-metric"><span>UV 通道</span><b class="${uvClass}">${metrics.has_uv ? '完整' : '缺失 ' + metrics.uv_missing_meshes + ' 个'}</b></div>
+                    <div class="fbx-metric"><span>材质数</span><b>${metrics.material_count || 0}</b></div>
                 </div>
-            `}).join('');
-
-            // Max Files & Folder Button
-            const maxSection = document.getElementById('maxFilesSection');
-            const maxList = document.getElementById('maxFilesList');
-            const folderBtn = document.getElementById('openFolderBtn');
-
-            let hasMaxFiles = data.media.max_files && data.media.max_files.length > 0;
-            let hasFolder = !!target.folder_path;
-
-            if (hasMaxFiles || hasFolder) {
-                maxSection.classList.remove('hidden');
-
-                // Render Max Files
-                if (hasMaxFiles) {
-                    maxList.innerHTML = data.media.max_files.map(f => `
-                        <div class="max-file-item">
-                            <div class="max-file-info">
-                                <span class="max-file-icon">📄</span>
-                                <span class="max-file-name">${f.name}</span>
-                                <span class="max-file-size">${f.size}</span>
-                            </div>
-                            <button class="btn btn-primary btn-sm" onclick="openMaxFile('${f.path.replace(/\\/g, '\\\\')}')">
-                                🚀 打开
-                            </button>
-                        </div>
-                    `).join('');
-                } else {
-                    maxList.innerHTML = courseType === 'animation' ? '<div class="no-files-hint">无工程文件</div>' : '<div class="no-files-hint">无源文件</div>';
-                }
-
-                // Show/Hide Folder Button
-                if (hasFolder) {
-                    folderBtn.classList.remove('hidden');
-                } else {
-                    folderBtn.classList.add('hidden');
-                }
-
-            } else {
-                maxSection.classList.add('hidden');
-            }
-
-            // Effect Images (0-3)
-            if (courseType !== '3d_comprehensive' && data.media.effect_images && data.media.effect_images.length > 0) {
-                document.getElementById('effectImagesSection').classList.remove('hidden');
-                const effectGrid = document.getElementById('effectImagesGrid');
-                const labels = ['主参考图', '最终渲染', '线框检查', 'UV展开'];
-                effectGrid.innerHTML = data.media.effect_images.map((url, idx) => {
-                    if (!url) {
-                        return `
-                        <div class="effect-img-item empty-slot">
-                            <div class="empty-placeholder">未提交</div>
-                            <span class="effect-label">${labels[idx] || ''}</span>
-                        </div>
-                        `;
-                    }
-                    return `
-                    <div class="effect-img-item" onclick="openLightbox('${url}')">
-                        <img src="${url}" alt="${labels[idx] || '效果图'}" loading="lazy">
-                        <span class="effect-label">${labels[idx] || ''}</span>
-                    </div>
-                    `;
-                }).join('');
-            }
-
-            // Video
-            if (data.media.video_url) {
-                document.getElementById('videoSection').classList.remove('hidden');
-                document.getElementById('mainVideo').src = data.media.video_url;
-            }
-
-            // Members
-            const membersContainer = document.getElementById('membersGrid');
-            const groupScore = Math.round(info.total_group_score || target.total_score || 0);
-            membersContainer.innerHTML = (target.individuals || []).map((m, idx) => {
-                const imgUrl = data.media.personal_images ? data.media.personal_images[m.student_name] : null;
-                const indScore = Math.round(m.individual_score || 0);
-                let totalScore = Math.round(groupScore * 0.8) + indScore;
-                
-                let indScoreDisplay = `<span class="val-display">个人: ${indScore} 分</span>`;
-                
-                return `
-                <div class="member-card" data-idx="${idx}" data-student-name="${m.student_name}">
-                    <div class="member-header">
-                        <div class="member-name">${m.student_name} <span class="total-score-badge">${totalScore}分</span></div>
-                        <div class="member-score">
-                            ${indScoreDisplay}
-                            <input type="number" class="member-score-input edit-input hidden" value="${indScore}" min="0" max="20">
-                        </div>
-                    </div>
-                    ${imgUrl ? `<div class="member-img-box" onclick="openLightbox('${imgUrl}')"><img src="${imgUrl}" alt="${m.student_name}" loading="lazy"><span class="zoom-hint">🔍</span></div>` : ''}
-                    <div class="member-role">${m.task_description || m.role || '成员'}</div>
-                    <div class="member-comment">
-                        <p class="val-display">${m.individual_comment || ''}</p>
-                        <textarea class="member-comment-input edit-input hidden" rows="3">${m.individual_comment || ''}</textarea>
-                    </div>
+                <div style="margin-top:6px;color:var(--text-secondary);font-size:0.8rem;">
+                    包围盒 (X×Y×Z): ${dims[0]}m × ${dims[1]}m × ${dims[2]}m · ${esc(metrics.fbx_file || '')}
                 </div>
-            `}).join('');
+            `;
+        }
 
-            // Document
-            projectDocHtml = data.document_html;
-            personalDocsHtml = data.personal_docs_html || {};
-            
-            let personalTabsHtml = '';
-            for (const stu_name in personalDocsHtml) {
-                personalTabsHtml += `<button class="doc-tab-btn btn btn-secondary btn-sm" data-tab="${stu_name}" onclick="switchDocTab('${stu_name}')" style="margin-right: 10px;">${stu_name} - 个人文档</button>`;
+        function renderDetail(payload) {
+            const w = payload.work;
+            const rubric = payload.rubric;
+            const trackCfg = rubric[w.track] || rubric.individual;
+            activeDimensions = trackCfg.dimensions || [];
+
+            document.getElementById('workTitle').innerText = w.project_name || w.folder_name;
+            document.getElementById('workSubMeta').innerText = w.track === 'individual'
+                ? `学号: ${w.student_id || '未解析'} · 姓名: ${w.student_name || '未解析'} · 目录: ${w.folder_name}`
+                : `小组目录: ${w.folder_name} · 折算附加分系数 ×${rubric.formula.bonus_weight}`;
+
+            const trackTag = document.getElementById('trackTag');
+            trackTag.innerText = w.track === 'individual' ? '👤 个人独立作品' : '👥 小组整合附加分';
+            document.getElementById('usesAiTag').classList.toggle('hidden', !w.uses_ai);
+            document.getElementById('blenderTag').classList.toggle('hidden', !w.is_blender);
+
+            document.getElementById('workScore').innerText = Math.round(w.total_score || 0);
+            const aiDiffNote = document.getElementById('aiDiffNote');
+            if (w.teacher_overridden) {
+                aiDiffNote.classList.remove('hidden');
+                aiDiffNote.innerText = `AI 原始分: ${Math.round(w.ai_total_score || 0)} 分（已人工修正）`;
+            } else {
+                aiDiffNote.classList.add('hidden');
             }
-            document.getElementById('personalDocTabs').innerHTML = personalTabsHtml;
-            
-            switchDocTab('project');
 
-            // Build gallery array for navigation
-            allImages = [];
-            // Add effect images
-            if (data.media.effect_images) {
-                allImages = allImages.concat(data.media.effect_images);
-            }
-            // Add personal images
-            if (data.media.personal_images) {
-                allImages = allImages.concat(Object.values(data.media.personal_images));
-            }
+            document.getElementById('confirmedBadge').classList.toggle('hidden', !w.confirmed);
+            document.getElementById('unconfirmedBadge').classList.toggle('hidden', w.confirmed);
 
-            // 绑定实时更新分数的事件
-            document.querySelectorAll('.score-input, .member-score-input').forEach(input => {
-                input.addEventListener('input', calculateLiveScores);
-            });
+            renderFbxMetrics(w.fbx_metrics);
 
-            // 绑定 Textarea 自动高度
-            document.querySelectorAll('textarea.edit-input').forEach(textarea => {
-                textarea.addEventListener('input', function() {
-                    autoResizeTextarea(this);
+            // 动态渲染维度打分条
+            const scores = w.scores || {};
+            const dimsEl = document.getElementById('scoreDimensions');
+            dimsEl.innerHTML = activeDimensions.map(d => {
+                const maxVal = d.max || 10;
+                const val = Math.round(scores[d.key] ?? 0);
+                const pct = Math.min(100, (val / maxVal) * 100);
+                return `
+                <div class="score-row" title="${esc(d.desc || '')}">
+                    <span class="score-key">${esc(d.label)} <small style="color:var(--text-secondary);">/${maxVal}</small></span>
+                    <span class="score-bar-bg"><span class="score-bar-fill" style="width:${pct}%"></span></span>
+                    <span class="score-val-display">${val}</span>
+                    <input type="number" class="score-input edit-input hidden" data-key="${esc(d.key)}" value="${val}" min="0" max="${maxVal}">
+                </div>`;
+            }).join('');
+
+            document.getElementById('aiDeclarationText').innerText = w.ai_declaration || (w.uses_ai ? '已标记使用 AI' : '未声明 / 未使用');
+            document.getElementById('usesAiCheckbox').checked = !!w.uses_ai;
+
+            document.getElementById('commentsDisplay').innerText = w.comments || '';
+            document.getElementById('commentsInput').value = w.comments || '';
+
+            // 源文件列表（使用 data-path 绑定事件，杜绝单引号注入）
+            const srcFiles = payload.media.source_files || [];
+            const srcSection = document.getElementById('sourceFilesSection');
+            const srcList = document.getElementById('sourceFilesList');
+            srcSection.classList.remove('hidden');
+            if (srcFiles.length) {
+                srcList.innerHTML = srcFiles.map(f => `
+                    <div class="max-file-item">
+                        <div class="max-file-info">
+                            <span class="max-file-icon">📄</span>
+                            <span class="max-file-name">${esc(f.name)}</span>
+                            <span class="max-file-size">${esc(f.size)}</span>
+                        </div>
+                        <button class="btn btn-primary btn-sm open-file-btn" data-path="${esc(f.path)}">🚀 打开</button>
+                    </div>`).join('');
+                srcList.querySelectorAll('.open-file-btn').forEach(btn => {
+                    btn.addEventListener('click', () => openLocalFile(btn.dataset.path));
                 });
-            });
-        }
-
-        function switchDocTab(tabId) {
-            document.querySelectorAll('.doc-tab-btn').forEach(btn => {
-                btn.classList.remove('btn-primary');
-                btn.classList.add('btn-secondary');
-            });
-            const activeBtn = document.querySelector(`.doc-tab-btn[data-tab="${tabId}"]`);
-            if (activeBtn) {
-                activeBtn.classList.remove('btn-secondary');
-                activeBtn.classList.add('btn-primary');
-            }
-            
-            if (tabId === 'project') {
-                document.getElementById('docContent').innerHTML = projectDocHtml || "<p class='text-gray-500 italic'>未找到报告文档 (.docx)</p>";
             } else {
-                document.getElementById('docContent').innerHTML = personalDocsHtml[tabId] || "<p class='text-gray-500 italic'>未找到个人文档</p>";
+                srcList.innerHTML = '<div class="no-files-hint">未检测到 3D 源文件</div>';
             }
-        }
+            document.getElementById('openFolderBtn').classList.toggle('hidden', !w.folder_path);
 
-        function calculateLiveScores() {
-            // 实时计算作品总分
-            let dimSum = 0;
-            document.querySelectorAll('.score-input').forEach(input => {
-                const val = parseInt(input.value) || 0;
-                dimSum += val;
-            });
-
-            document.getElementById('groupScore').innerText = dimSum;
-
-            // 实时更新成员个人总分
-            const groupBase = Math.round(dimSum * 0.8);
-            document.querySelectorAll('.member-card').forEach(card => {
-                const indInput = card.querySelector('.member-score-input');
-                if (indInput) {
-                    const indScore = parseInt(indInput.value) || 0;
-                    const totalScore = groupBase + indScore;
-                    const badge = card.querySelector('.total-score-badge');
-                    if (badge) {
-                        badge.innerText = totalScore + '分';
-                    }
+            // 动态渲染效果图（个人 8 槽 / 小组 4+ 槽）
+            const effectImages = payload.media.effect_images || [];
+            galleryUrls = effectImages.filter(i => i.url).map(i => i.url);
+            document.getElementById('effectImagesTitle').innerText = `作品效果图 (${galleryUrls.length}/${effectImages.length})`;
+            const grid = document.getElementById('effectImagesGrid');
+            grid.innerHTML = effectImages.map(item => {
+                if (!item.url) {
+                    return `<div class="effect-img-item empty-slot"><div class="empty-placeholder">未提交</div><span class="effect-label">${esc(item.label)}</span></div>`;
                 }
+                return `<div class="effect-img-item" data-img-url="${esc(item.url)}"><img src="${esc(item.url)}" alt="${esc(item.label)}" loading="lazy"><span class="effect-label">${esc(item.label)}</span></div>`;
+            }).join('');
+            grid.querySelectorAll('.effect-img-item[data-img-url]').forEach(el => {
+                el.addEventListener('click', () => openLightbox(el.dataset.imgUrl));
             });
-        }
 
-        function openLightbox(src) {
-            // Reset zoom/pan state
-            lbScale = 1;
-            lbTranslateX = 0;
-            lbTranslateY = 0;
-            updateLightboxTransform();
-
-            // Find current index in gallery
-            currentImageIndex = allImages.indexOf(src);
-            if (currentImageIndex === -1) currentImageIndex = 0;
-
-            document.getElementById('lightboxImg').src = src;
-            document.getElementById('lightbox').classList.remove('hidden');
-            updateCounter();
-        }
-
-        function closeLightbox() {
-            document.getElementById('lightbox').classList.add('hidden');
-        }
-
-        function prevImage() {
-            if (allImages.length === 0) return;
-            currentImageIndex = (currentImageIndex - 1 + allImages.length) % allImages.length;
-            showCurrentImage();
-        }
-
-        function nextImage() {
-            if (allImages.length === 0) return;
-            currentImageIndex = (currentImageIndex + 1) % allImages.length;
-            showCurrentImage();
-        }
-
-        function showCurrentImage() {
-            lbScale = 1;
-            lbTranslateX = 0;
-            lbTranslateY = 0;
-            updateLightboxTransform();
-            document.getElementById('lightboxImg').src = allImages[currentImageIndex];
-            updateCounter();
-        }
-
-        function updateCounter() {
-            if (allImages.length > 0) {
-                document.getElementById('lightboxCounter').innerText = `${currentImageIndex + 1} / ${allImages.length}`;
+            // 视频
+            if (payload.media.video_url) {
+                document.getElementById('videoSection').classList.remove('hidden');
+                document.getElementById('mainVideo').src = payload.media.video_url;
             }
+
+            // 小组成员分配区
+            const membersSection = document.getElementById('membersSection');
+            if (w.track === 'group') {
+                membersSection.classList.remove('hidden');
+                const bw = rubric.formula.bonus_weight;
+                const grpScore = w.total_score || 0;
+                const membersGrid = document.getElementById('membersGrid');
+                membersGrid.innerHTML = (w.members || []).map(m => {
+                    const factor = m.member_factor ?? 1.0;
+                    const calcBonus = m.bonus_override != null ? m.bonus_override : (grpScore * bw * factor).toFixed(2);
+                    return `
+                    <div class="member-card" data-member-id="${m.id || ''}" data-student-name="${esc(m.student_name)}">
+                        <div class="member-header">
+                            <div class="member-name">${esc(m.student_name)} <small style="color:var(--text-secondary);">(${esc(m.student_id || '无学号')})</small></div>
+                            <span class="total-score-badge member-bonus-preview">+${calcBonus} 分</span>
+                        </div>
+                        <div class="member-role">分工: ${esc(m.role_description || '未注明')} · 占比: ${m.workload_percent || 0}%</div>
+                        <div class="edit-input hidden" style="display:flex;gap:8px;margin:8px 0;font-size:0.82rem;">
+                            <label>学号 <input type="text" class="m-sid" value="${esc(m.student_id || '')}" style="width:110px;"></label>
+                            <label>系数 <input type="number" step="0.1" min="0" max="2" class="m-factor" value="${factor}" style="width:60px;"></label>
+                            <label>覆盖加分 <input type="number" step="0.5" min="0" max="30" class="m-override" value="${m.bonus_override ?? ''}" placeholder="自动" style="width:65px;"></label>
+                        </div>
+                        <div class="member-comment">
+                            <p class="val-display">${esc(m.individual_comment || '')}</p>
+                            <textarea class="m-comment edit-input hidden" rows="2">${esc(m.individual_comment || '')}</textarea>
+                        </div>
+                    </div>`;
+                }).join('');
+            } else {
+                membersSection.classList.add('hidden');
+            }
+
+            // 文档 HTML（后端已完成转义）
+            document.getElementById('docContent').innerHTML = payload.document_html || '';
+
+            document.querySelectorAll('.score-input, .m-factor, .m-override').forEach(inp => {
+                inp.addEventListener('input', recalcLiveScores);
+            });
         }
 
-        function updateLightboxTransform() {
-            const img = document.getElementById('lightboxImg');
-            img.style.transform = `translate(${lbTranslateX}px, ${lbTranslateY}px) scale(${lbScale})`;
-        }
+        function recalcLiveScores() {
+            let sum = 0;
+            document.querySelectorAll('.score-input').forEach(inp => { sum += (parseInt(inp.value) || 0); });
+            document.getElementById('workScore').innerText = sum;
 
-        // Lightbox event handlers
-        document.addEventListener('DOMContentLoaded', () => {
-            const lightbox = document.getElementById('lightbox');
-            const img = document.getElementById('lightboxImg');
-
-            // Scroll wheel zoom
-            lightbox.addEventListener('wheel', (e) => {
-                e.preventDefault();
-                const delta = e.deltaY > 0 ? -0.1 : 0.1;
-                lbScale = Math.max(0.5, Math.min(5, lbScale + delta));
-                updateLightboxTransform();
-            });
-
-            // Middle mouse button pan
-            lightbox.addEventListener('mousedown', (e) => {
-                if (e.button === 1) { // Middle button
-                    e.preventDefault();
-                    isPanning = true;
-                    panStartX = e.clientX - lbTranslateX;
-                    panStartY = e.clientY - lbTranslateY;
-                    lightbox.style.cursor = 'grabbing';
-                }
-            });
-
-            lightbox.addEventListener('mousemove', (e) => {
-                if (isPanning) {
-                    lbTranslateX = e.clientX - panStartX;
-                    lbTranslateY = e.clientY - panStartY;
-                    updateLightboxTransform();
-                }
-            });
-
-            lightbox.addEventListener('mouseup', (e) => {
-                if (e.button === 1) {
-                    isPanning = false;
-                    lightbox.style.cursor = 'zoom-out';
-                }
-            });
-
-            lightbox.addEventListener('mouseleave', () => {
-                isPanning = false;
-                lightbox.style.cursor = 'zoom-out';
-            });
-
-            // Click to close (also on image if not zoomed)
-            lightbox.addEventListener('click', (e) => {
-                if ((e.target === lightbox || e.target === img) && lbScale <= 1) {
-                    closeLightbox();
-                }
-            });
-
-            // Prevent context menu on middle click
-            lightbox.addEventListener('auxclick', (e) => {
-                if (e.button === 1) e.preventDefault();
-            });
-
-            // Keyboard navigation
-            document.addEventListener('keydown', (e) => {
-                if (!lightbox.classList.contains('hidden')) {
-                    if (e.key === 'ArrowLeft') {
-                        prevImage();
-                    } else if (e.key === 'ArrowRight') {
-                        nextImage();
-                    } else if (e.key === 'Escape') {
-                        closeLightbox();
-                    }
-                }
-            });
-        });
-
-        function autoResizeTextarea(el) {
-            el.style.height = 'auto';
-            el.style.height = el.scrollHeight + 'px';
+            if (TRACK === 'group' && currentPayload) {
+                const bw = currentPayload.rubric.formula.bonus_weight;
+                document.querySelectorAll('.member-card').forEach(card => {
+                    const factor = parseFloat(card.querySelector('.m-factor')?.value) || 1.0;
+                    const ov = card.querySelector('.m-override')?.value;
+                    const bonus = ov !== '' && ov != null ? parseFloat(ov) : (sum * bw * factor);
+                    const badge = card.querySelector('.member-bonus-preview');
+                    if (badge) badge.innerText = `+${bonus.toFixed(2)} 分`;
+                });
+            }
         }
 
         function toggleEdit() {
             isEditing = !isEditing;
-            const displayEls = document.querySelectorAll('.val-display, .score-val-display, #groupCommentsDisplay');
-            const inputEls = document.querySelectorAll('.edit-input');
-
+            document.querySelectorAll('.val-display, .score-val-display, #commentsDisplay').forEach(el => el.classList.toggle('hidden', isEditing));
+            document.querySelectorAll('.edit-input').forEach(el => el.classList.toggle('hidden', !isEditing));
             document.getElementById('editBtn').classList.toggle('hidden', isEditing);
             document.getElementById('saveBtn').classList.toggle('hidden', !isEditing);
             document.getElementById('cancelBtn').classList.toggle('hidden', !isEditing);
-
-            if (isEditing) {
-                displayEls.forEach(el => el.classList.add('hidden'));
-                inputEls.forEach(el => {
-                    el.classList.remove('hidden');
-                    if (el.tagName === 'TEXTAREA') {
-                        autoResizeTextarea(el);
-                    }
-                });
-            } else {
-                displayEls.forEach(el => el.classList.remove('hidden'));
-                inputEls.forEach(el => el.classList.add('hidden'));
-                // Reset values if cancelling
-                renderDetail(currentData);
-            }
+            if (!isEditing && currentPayload) renderDetail(currentPayload);
         }
 
         async function saveChanges() {
-            const formData = {
-                group_info: {
-                    scores: {},
-                    comments: document.getElementById('groupCommentsInput').value
-                },
-                individuals: []
-            };
-
-            // Gather Group Scores and Calculate New Total
-            let dimSum = 0;
-            document.querySelectorAll('.score-input').forEach(input => {
-                const key = input.dataset.key;
-                const val = parseInt(input.value) || 0;
-                formData.group_info.scores[key] = val;
-                dimSum += val;
+            const scores = {};
+            document.querySelectorAll('.score-input').forEach(inp => {
+                scores[inp.dataset.key] = parseInt(inp.value) || 0;
             });
 
-            // Auto-update total score based on sum
-            formData.group_info.total_group_score = dimSum;
-
-            // Gather Individual Data
-            const memberCards = document.querySelectorAll('.member-card');
-            memberCards.forEach(card => {
-                const name = card.dataset.studentName;
-                const score = parseInt(card.querySelector('.member-score-input').value) || 0;
-                const comment = card.querySelector('.member-comment-input').value;
-
-                formData.individuals.push({
-                    student_name: name,
-                    individual_score: score,
-                    individual_comment: comment
+            const members = [];
+            if (TRACK === 'group') {
+                document.querySelectorAll('.member-card').forEach(card => {
+                    const ovRaw = card.querySelector('.m-override').value.trim();
+                    members.push({
+                        id: card.dataset.memberId ? parseInt(card.dataset.memberId) : null,
+                        student_name: card.dataset.studentName,
+                        student_id: card.querySelector('.m-sid').value.trim(),
+                        member_factor: parseFloat(card.querySelector('.m-factor').value) || 1.0,
+                        bonus_override: ovRaw === '' ? null : parseFloat(ovRaw),
+                        individual_comment: card.querySelector('.m-comment').value,
+                    });
                 });
-            });
+            }
 
+            const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/update`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    scores,
+                    comments: document.getElementById('commentsInput').value,
+                    uses_ai: document.getElementById('usesAiCheckbox').checked,
+                    members: TRACK === 'group' ? members : undefined,
+                }),
+            });
+            const data = await res.json();
+            if (data.success) {
+                localStorage.setItem('data_version', Date.now().toString());
+                isEditing = false;
+                document.getElementById('editBtn').classList.remove('hidden');
+                document.getElementById('saveBtn').classList.add('hidden');
+                document.getElementById('cancelBtn').classList.add('hidden');
+                await loadDetail();
+            } else {
+                alert('保存失败: ' + (data.error || '未知错误'));
+            }
+        }
+
+        async function inspectFbx() {
+            const btn = document.getElementById('inspectFbxBtn');
+            btn.disabled = true;
+            btn.innerText = '体检中...';
             try {
-                const res = await fetch(`/api/target/${encodeURIComponent(targetId)}/update`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(formData)
-                });
-
-                if (res.ok) {
-                    localStorage.setItem('data_version', Date.now().toString());
-                    // Update UI state to non-editing
-                    isEditing = false;
-                    document.getElementById('editBtn').classList.remove('hidden');
-                    document.getElementById('saveBtn').classList.add('hidden');
-                    document.getElementById('cancelBtn').classList.add('hidden');
-
-                    loadDetail(); // Reload to refresh view with new data
-                } else {
-                    alert("保存失败");
-                }
-            } catch (e) {
-                console.error(e);
-                alert("保存失败");
+                const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/inspect-fbx`, { method: 'POST' });
+                const data = await res.json();
+                if (data.success) renderFbxMetrics(data.fbx_metrics);
+                else alert('体检失败: ' + (data.error || '未知错误'));
+            } finally {
+                btn.disabled = false;
+                btn.innerText = '重新体检';
             }
         }
 
         async function regradeAI() {
-            if (!confirm("确定要删除当前评分数据并使用AI重新评分吗？该过程可能需要1-2分钟。")) {
-                return;
-            }
-            
-            const regradeBtn = document.getElementById('regradeBtn');
-            const originalText = regradeBtn.innerText;
-            regradeBtn.innerText = "重评中...";
-            regradeBtn.disabled = true;
-            
+            if (!confirm('确定要使用 AI 重新评分当前作品？此操作将重置当前分数并调用大模型，约需 30-90 秒。')) return;
+            const btn = document.getElementById('regradeBtn');
+            btn.disabled = true;
+            btn.innerText = 'AI重评中...';
             try {
-                const res = await fetch(`/api/target/${encodeURIComponent(targetId)}/regrade`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' }
-                });
-                
+                const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/regrade`, { method: 'POST' });
                 const data = await res.json();
                 if (data.success) {
                     localStorage.setItem('data_version', Date.now().toString());
-                    alert("重新评分完成！");
                     window.location.reload();
                 } else {
-                    alert("重评失败: " + (data.error || "未知错误"));
-                    window.location.href = "/";
+                    alert('重评失败: ' + (data.error || '未知错误'));
                 }
-            } catch (e) {
-                console.error(e);
-                alert("重评请求失败");
-                window.location.href = "/";
             } finally {
-                regradeBtn.innerText = originalText;
-                regradeBtn.disabled = false;
+                btn.disabled = false;
+                btn.innerText = 'AI重评';
             }
         }
 
-        // Back to Top Logic
-        const topBtn = document.createElement('button');
-        topBtn.className = 'back-to-top-btn';
-        topBtn.innerHTML = '↑';
-        topBtn.onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
-        document.body.appendChild(topBtn);
+        async function openLocalFile(path) {
+            const res = await fetch('/api/open-file', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ file_path: path }),
+            });
+            const d = await res.json();
+            if (!d.success) alert('打开失败: ' + (d.error || ''));
+        }
 
-        window.addEventListener('scroll', () => {
-            if (window.scrollY > 300) {
-                topBtn.classList.add('visible');
-            } else {
-                topBtn.classList.remove('visible');
-            }
+        async function openFolder() {
+            if (!currentPayload) return;
+            const res = await fetch('/api/open-folder', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ folder_path: currentPayload.work.folder_path }),
+            });
+            const d = await res.json();
+            if (!d.success) alert('打开目录失败: ' + (d.error || ''));
+        }
+
+        // 灯箱交互
+        function updateLbTransform() {
+            document.getElementById('lightboxImg').style.transform = `translate(${lbTx}px, ${lbTy}px) scale(${lbScale})`;
+        }
+        function openLightbox(url) {
+            lbScale = 1; lbTx = 0; lbTy = 0; updateLbTransform();
+            currentImgIdx = Math.max(0, galleryUrls.indexOf(url));
+            document.getElementById('lightboxImg').src = url;
+            document.getElementById('lightbox').classList.remove('hidden');
+            document.getElementById('lightboxCounter').innerText = `${currentImgIdx + 1} / ${galleryUrls.length}`;
+        }
+        function closeLightbox() { document.getElementById('lightbox').classList.add('hidden'); }
+        function prevImage() {
+            if (!galleryUrls.length) return;
+            currentImgIdx = (currentImgIdx - 1 + galleryUrls.length) % galleryUrls.length;
+            openLightbox(galleryUrls[currentImgIdx]);
+        }
+        function nextImage() {
+            if (!galleryUrls.length) return;
+            currentImgIdx = (currentImgIdx + 1) % galleryUrls.length;
+            openLightbox(galleryUrls[currentImgIdx]);
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const lb = document.getElementById('lightbox');
+            lb.addEventListener('wheel', e => {
+                e.preventDefault();
+                lbScale = Math.max(0.5, Math.min(5, lbScale + (e.deltaY > 0 ? -0.1 : 0.1)));
+                updateLbTransform();
+            });
+            lb.addEventListener('mousedown', e => {
+                if (e.button === 1) { e.preventDefault(); isPanning = true; panStartX = e.clientX - lbTx; panStartY = e.clientY - lbTy; }
+            });
+            lb.addEventListener('mousemove', e => {
+                if (isPanning) { lbTx = e.clientX - panStartX; lbTy = e.clientY - panStartY; updateLbTransform(); }
+            });
+            lb.addEventListener('mouseup', e => { if (e.button === 1) isPanning = false; });
+            lb.addEventListener('click', e => {
+                if ((e.target === lb || e.target === document.getElementById('lightboxImg')) && lbScale <= 1) closeLightbox();
+            });
+            document.addEventListener('keydown', e => {
+                if (lb.classList.contains('hidden')) return;
+                if (e.key === 'ArrowLeft') prevImage();
+                else if (e.key === 'ArrowRight') nextImage();
+                else if (e.key === 'Escape') closeLightbox();
+            });
         });
 
         loadDetail();
-        loadGroupList();
+        loadWorkList();
     </script>
 </body>
 

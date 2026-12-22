@@ -1,12 +1,20 @@
-# 课程与模式配置
-course_type: "3d_comprehensive" # 课程类型，可选值: animation, modeling, 3d_comprehensive
-grading_mode: "group"    # 打分模式，可选值: individual, group
+# 评分配置集（对应 config/rubrics/<rubric_profile>.yaml）
+rubric_profile: "modeling_2026_fall"
 
-# 数据存放路径
-#data_dir: "Z:\\学生文件\\考试学生答卷\\2025-2026下\\计算机三维动画设计基础"
-#data_dir: "Z:\\学生文件\\考试学生答卷\\2025-2026下\\三维动画技术"
-data_dir: "Z:\\学生文件\\考试学生答卷\\2025-2026下\\三维课程设计"
+# 数据存放路径（其下包含 个人作品/ 和 小组作品/ 子目录）
+data_dir: "E:\\3陈忱\\1协和学院\\协和学院教学\\考试\\2026-2027上\\三维建模技术"
+
+# 可选：自定义小组附加分折算系数（覆盖 rubric 默认值；留空则使用 rubric_profile 内置值）
+# bonus_weight: 0.10
+
+# Blender 可执行文件路径（用于 .fbx 自动几何与拓扑体检）
+blender_exe: "C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe"
 
 # 评分行为配置
 enable_llm_grading: true
 api_delay_seconds: 5
+
+# Web 服务安全配置（默认仅监听本机，严禁在校园网随意开启 0.0.0.0 + debug）
+web_host: "127.0.0.1"
+web_port: 5000
+web_debug: false

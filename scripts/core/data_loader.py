@@ -1,407 +1,375 @@
 # -*- coding: utf-8 -*-
+"""
+统一数据加载、目录扫描、命名解析与媒体/文档提取模块
+适配双轨制（个人作品/ + 小组作品/）与 Rubric 动态图槽位配置。
+"""
+
+import base64
 import os
-import json
+import re
 from pathlib import Path
-from typing import List, Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from docx import Document
 
 from core.config import settings
 from core.logger import logger
+from core.storage import get_storage
 
-# 外部数据路径 (从 config 读取)
-JSON_DATA_PATH = settings.GRADING_RESULTS_JSON
-STUDENT_DIR_BASE = settings.WORKS_ROOT_DIR
-
-# 扩展名
 VIDEO_EXTENSIONS = settings.VIDEO_EXTENSIONS
 IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".bmp", ".webp"]
+SOURCE_3D_EXTENSIONS = [".max", ".blend", ".ma", ".mb", ".c4d", ".fbx"]
 
-IGNORE_DIRS = {'__pycache__', '.git', '.vscode', 'node_modules', 'Library', 'Logs', 'Temp', 'obj', 'Packages', 'build', 'UserSettings', 'ProjectSettings'}
+IGNORE_DIRS = {
+    "__pycache__", ".git", ".vscode", "node_modules", "Library", "Logs",
+    "Temp", "obj", "Packages", "build", "UserSettings", "ProjectSettings",
+    "result", "thumbnail_cache", "duplicates",
+}
+
 
 def _fast_rglob(folder_path: str, extensions: List[str]) -> List[Path]:
-    """
-    Fast recursive search for files with specific extensions,
-    ignoring common massive directories like Unity 'Library' or '.git'.
-    """
-    results = []
-    ext_set = set(ext.lower() for ext in extensions)
-    
+    """快速递归检索指定后缀文件，剪枝巨型无关目录"""
+    results: List[Path] = []
+    if not folder_path or not os.path.exists(folder_path):
+        return results
+    ext_set = {ext.lower() for ext in extensions}
     for root, dirs, files in os.walk(folder_path):
-        # Prune ignored directories
         dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
-        
         root_path = Path(root)
         for f in files:
+            if f.startswith("~$"):
+                continue
             if Path(f).suffix.lower() in ext_set:
                 results.append(root_path / f)
-                
+    results.sort(key=lambda p: p.name.lower())
     return results
 
-def load_all_targets() -> List[Dict]:
+
+# ==============================================================================
+# 文件夹命名解析（适配 2026 新规 & 兼容旧规）
+# ==============================================================================
+def parse_individual_folder_name(folder_name: str) -> Dict[str, str]:
     """
-    统加载所有的评分目标。
-    在 individual 模式下，加载所有学生。
-    在 group 模式下，加载所有小组。
+    解析个人作品文件夹名：
+    - 新规: 个人作品名称_学号_姓名  (例如: 镇国宝塔_202601001_张三)
+    - 旧规: 学号_姓名_作品名称      (例如: 124232023001_张三_保护环境)
     """
-    if not JSON_DATA_PATH.exists():
-        # Fallback: 扫描本地文件夹以生成基础数据，确保即使未运行AI评分，网页端依然可以浏览作品
-        raw_targets = collect_targets_from_disk()
-        targets = []
-        for t in raw_targets:
-            folder_name = t.get("folder_name", "")
-            folder_path = t.get("folder_path", "")
-            class_name = t.get("class_name", "")
-            
-            if settings.GRADING_MODE == "group":
-                targets.append({
-                    "target_id": folder_name,
-                    "name": folder_name,
-                    "folder_path": folder_path,
-                    "total_score": 0,
-                    "grading_result": {},
-                    "individuals": []
+    clean = folder_name.strip()
+
+    # 新规匹配：作品名_学号(6~16位数字)_姓名
+    m_new = re.match(r'^(.+?)[_\-\s—]+(\d{6,16})[_\-\s—]+([\u4e00-\u9fa5A-Za-z·]+)$', clean)
+    if m_new:
+        return {
+            "project_name": m_new.group(1).strip(),
+            "student_id": m_new.group(2).strip(),
+            "student_name": m_new.group(3).strip(),
+        }
+
+    # 旧规匹配：学号_姓名(_作品名)
+    m_old = re.match(r'^(\d{6,16})[_\-\s—]+([\u4e00-\u9fa5A-Za-z·]+)(?:[_\-\s—]+(.*))?$', clean)
+    if m_old:
+        return {
+            "project_name": (m_old.group(3) or clean).strip(),
+            "student_id": m_old.group(1).strip(),
+            "student_name": m_old.group(2).strip(),
+        }
+
+    # 兜底：任意位置提取 8~16 位数字作学号
+    sid_m = re.search(r'(\d{8,16})', clean)
+    sid = sid_m.group(1) if sid_m else ""
+    parts = [p for p in re.split(r'[_\-\s—]+', clean) if p and p != sid]
+    sname = parts[-1] if parts and re.match(r'^[\u4e00-\u9fa5]{2,4}$', parts[-1]) else clean
+    proj = parts[0] if len(parts) >= 2 else clean
+    return {
+        "project_name": proj,
+        "student_id": sid,
+        "student_name": sname,
+    }
+
+
+def parse_group_folder_name(folder_name: str) -> Dict[str, object]:
+    """
+    解析小组整合作品文件夹名：
+    - 新规: 小组作品名称_组长姓名_组员姓名1_组员姓名2_组员姓名3
+    """
+    clean = folder_name.strip()
+    parts = [p.strip() for p in re.split(r'[_\-—]+', clean) if p.strip()]
+    if len(parts) >= 2:
+        project_name = parts[0]
+        members = []
+        for idx, token in enumerate(parts[1:]):
+            # 去掉可能带的“组长”“组员”前缀
+            name = re.sub(r'^(组长|组员)[:：\s]*', '', token).strip()
+            if name and len(name) <= 8:
+                members.append({
+                    "student_id": "",
+                    "student_name": name,
+                    "role_description": "组长" if idx == 0 else "组员",
                 })
-            else:
-                import re
-                student_id = ""
-                student_name = folder_name
-                project_name = folder_name
-                
-                # 尝试解析文件夹名称如 "124232023001_张三_保护环境"
-                match = re.match(r'^(\d+)[_\-\s]+([^_\-\s]+)[_\-\s]*(.*)$', folder_name)
-                if match:
-                    student_id = match.group(1)
-                    student_name = match.group(2)
-                    project_name = match.group(3) if match.group(3) else folder_name
-                
-                targets.append({
-                    "target_id": student_id if student_id else folder_name,
-                    "name": student_name,
-                    "project_name": project_name,
-                    "class_name": class_name,
-                    "folder_path": folder_path,
-                    "total_score": 0,
-                    "grading_result": {},
-                    "grading_time": ""
-                })
+        return {"project_name": project_name, "members": members}
+
+    return {"project_name": clean, "members": []}
+
+
+# ==============================================================================
+# 磁盘扫描与数据库同步
+# ==============================================================================
+def collect_works_from_disk(track: str) -> List[Dict]:
+    """扫描指定轨道目录（individual -> 个人作品/, group -> 小组作品/）"""
+    if track == "individual":
+        root_dir = settings.INDIVIDUAL_WORKS_DIR
+    elif track == "group":
+        root_dir = settings.GROUP_WORKS_DIR
+    else:
+        root_dir = settings.WORKS_ROOT_DIR
+
+    targets: List[Dict] = []
+    if not root_dir.exists() or not root_dir.is_dir():
+        logger.info(f"目录不存在，跳过扫描 ({track}): {root_dir}")
         return targets
 
-    try:
-        with open(JSON_DATA_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            
-        targets = []
-        for item in data:
-            group_info = item.get("group_info", {})
-            target_name = group_info.get("group_name") or group_info.get("name") or group_info.get("project_name", "")
-            if not target_name:
-                continue
-            
-            folder_path = group_info.get("folder_path", "")
-            if not folder_path:
-                folder_path = item.get("folder_path", "")
-            if not folder_path:
-                # 兼容旧版的逻辑，查找文件夹
-                real_path = _find_group_folder_path(target_name)
-                folder_path = str(real_path) if real_path else ""
-            
-            targets.append({
-                "target_id": target_name,
-                "name": target_name,
-                "folder_path": folder_path,
-                "total_score": group_info.get("total_group_score") or group_info.get("total_score", 0),
-                "grading_result": item,
-                "individuals": item.get("individuals", [])
-            })
-        return targets
-    except Exception as e:
-        logger.error(f"Error loading JSON data: {e}")
-        return []
-
-def collect_targets_from_disk() -> List[Dict]:
-    """扫描 WORKS_ROOT_DIR 目录，收集所有学生或小组"""
-    targets = []
-    works_root = str(STUDENT_DIR_BASE)
-    
-    # 因为 config.py 中已经配置 WORKS_ROOT_DIR 为 DATA_DIR / "作品"
-    # 如果该目录不存在，说明根目录下没有“作品”文件夹
-    if not os.path.isdir(works_root):
-        logger.info(f"⚠️ 提示: 未找到名为 '作品' 的文件夹 ({works_root})，将不扫描任何数据。")
-        return targets
-
-    for folder in os.listdir(works_root):
-        folder_stripped = folder.strip()
-        student_path = os.path.join(works_root, folder_stripped)
-        
-        if not os.path.isdir(student_path):
+    for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir():
             continue
-            
-        # 忽略系统文件夹和无关文件夹
-        if folder_stripped in ("result", "thumbnail_cache", "batch_grader", "core", "scoring_web", "__pycache__", ".vscode", ".git", "config", "providers", "utils"):
+        folder_name = entry.name.strip()
+        if folder_name in IGNORE_DIRS or folder_name.startswith("."):
             continue
-            
-        targets.append({
-            "class_name": "作品",
-            "folder_path": student_path,
-            "folder_name": folder_stripped
-        })
-        
+
+        # 自动穿透单层同名嵌套目录（如 解压出 A/A/01_源文件）
+        actual_path = entry
+        nested = entry / folder_name
+        if nested.exists() and nested.is_dir():
+            actual_path = nested
+
+        item: Dict = {
+            "track": track,
+            "folder_name": folder_name,
+            "folder_path": str(actual_path),
+        }
+        if track == "individual":
+            parsed = parse_individual_folder_name(folder_name)
+            item.update(parsed)
+        else:
+            parsed = parse_group_folder_name(folder_name)
+            item["project_name"] = parsed["project_name"]
+            item["members"] = parsed["members"]
+
+        targets.append(item)
     return targets
 
-def get_target_by_id(target_id: str) -> Optional[Dict]:
-    targets = load_all_targets()
-    for t in targets:
-        if t["target_id"] == target_id:
-            return t
-    return None
 
-def _find_group_folder_path(group_name: str) -> Optional[Path]:
-    candidate = STUDENT_DIR_BASE / group_name
-    if candidate.exists() and candidate.is_dir():
-        nested = candidate / group_name
-        if nested.exists() and nested.is_dir():
-            return nested
-        return candidate
-    return None
+def sync_disk_to_db(tracks: Optional[List[str]] = None) -> int:
+    """将磁盘上的个人/小组作品同步入 SQLite 数据库，返回发现总数"""
+    storage = get_storage()
+    target_tracks = tracks or (["individual", "group"] if settings.RUBRIC.is_dual_track else ["group"])
+    count = 0
+    for track in target_tracks:
+        items = collect_works_from_disk(track)
+        for item in items:
+            # 检测是否含 .blend 文件
+            blend_files = _fast_rglob(item["folder_path"], [".blend"])
+            storage.upsert_discovered_work(
+                track=track,
+                folder_name=item["folder_name"],
+                folder_path=item["folder_path"],
+                project_name=item.get("project_name", item["folder_name"]),
+                student_id=item.get("student_id", ""),
+                student_name=item.get("student_name", ""),
+                is_blender=bool(blend_files),
+                default_members=item.get("members"),
+            )
+            count += 1
+    return count
+
+
+# ==============================================================================
+# 媒体与源文件定位
+# ==============================================================================
+def find_fbx_files(folder_path: str) -> List[str]:
+    """查找作品目录下的 .fbx 文件（优先 01_源文件 目录）"""
+    if not folder_path or not os.path.exists(folder_path):
+        return []
+    all_fbx = _fast_rglob(folder_path, [".fbx"])
+    # 优先排在 01_源文件 下的文件
+    all_fbx.sort(key=lambda p: (0 if "源文件" in str(p.parent) else 1, -p.stat().st_size))
+    return [str(p) for p in all_fbx]
+
+
+def find_source_3d_files(folder_path: str) -> List[Dict[str, str]]:
+    """查找 .max/.blend/.ma/.mb/.c4d/.fbx 源文件列表"""
+    if not folder_path or not os.path.exists(folder_path):
+        return []
+    files = _fast_rglob(folder_path, SOURCE_3D_EXTENSIONS)
+    files.sort(key=lambda x: x.stat().st_size, reverse=True)
+    result = []
+    for f in files:
+        size_mb = f.stat().st_size / (1024 * 1024)
+        result.append({
+            "name": f.name,
+            "path": str(f),
+            "size": f"{size_mb:.1f} MB",
+            "ext": f.suffix.lower(),
+        })
+    return result
+
 
 def find_video_file(folder_path: str) -> Optional[str]:
-    if not folder_path:
+    if not folder_path or not os.path.exists(folder_path):
         return None
-    if not os.path.exists(folder_path):
-        return None
-    
     candidates = _fast_rglob(folder_path, VIDEO_EXTENSIONS)
-    
     if not candidates:
         return None
-        
-    # 获取目录基础名称作为项目名/作者名的参考
     folder_name = os.path.basename(folder_path.rstrip(r'\/')).lower()
-    
-    def sort_key(p):
+
+    def sort_key(p: Path):
         name = p.name.lower()
-        ext = p.suffix.lower()
-        score = 0
-        
-        # 网页播放兼容性：优先 MP4 格式
-        if ext == ".mp4":
-            score += 10000
-            
-        # 寻找文件名与项目名（文件夹名）相关的
-        parts = [part for part in folder_name.replace('-', '_').split('_') if part]
-        for part in parts:
-            if part in name:
-                score += 500
+        score = 10000 if p.suffix.lower() == ".mp4" else 0
         if folder_name in name:
             score += 1000
-            
-        if "最终" in name: score += 100
-        if "render" in name: score += 50
-        if "animation" in name: score += 50
+        if "最终" in name:
+            score += 100
         return (score, p.stat().st_size)
-        
+
     candidates.sort(key=sort_key, reverse=True)
     return str(candidates[0])
 
+
+def _find_effect_dir(folder_path: str) -> Tuple[Optional[str], Optional[str]]:
+    """定位 03_作品效果图 目录与 从文档提取的图片 兜底目录"""
+    target_dir = None
+    extracted_dir = None
+    for root, dirs, _ in os.walk(folder_path):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
+        for d in dirs:
+            if "作品效果图" in d:
+                target_dir = os.path.join(root, d)
+            elif "从文档提取的图片" in d:
+                extracted_dir = os.path.join(root, d)
+    return target_dir, extracted_dir
+
+
+def find_render_images(folder_path: str) -> List[str]:
+    """返回作品效果图目录下的全部有序图片路径（严格按编号排序，修复无序误判主参考图 Bug）"""
+    if not folder_path or not os.path.exists(folder_path):
+        return []
+    target_dir, extracted_dir = _find_effect_dir(folder_path)
+    chosen = target_dir or extracted_dir
+    if not chosen:
+        return []
+    imgs = _fast_rglob(chosen, IMAGE_EXTENSIONS)
+
+    def _num_sort_key(p: Path):
+        m = re.match(r'^(\d+)', p.name)
+        return (0, int(m.group(1)), p.name.lower()) if m else (1, 9999, p.name.lower())
+
+    imgs.sort(key=_num_sort_key)
+    return [str(p) for p in imgs]
+
+
+def find_effect_images(folder_path: str, track: str = "individual") -> List[Dict[str, str]]:
+    """
+    按 Rubric 槽位配置返回结构化效果图列表:
+    [{"index": 0, "label": "0_主参考图", "path": "..."}, ...]
+    - 个人作品：固定 8 槽 (0~7)
+    - 小组整合作品：固定 4 槽 (0~3) + 动态追加 4+ 槽
+    """
+    slot_cfg = settings.RUBRIC.get_image_slots(track)
+    fixed_count = int(slot_cfg.get("fixed_count", 8))
+    dynamic_extra = bool(slot_cfg.get("dynamic_extra", False))
+    base_labels = list(slot_cfg.get("labels", []))
+
+    if not folder_path or not os.path.exists(folder_path):
+        return [
+            {"index": i, "label": base_labels[i] if i < len(base_labels) else f"{i}_效果图", "path": ""}
+            for i in range(fixed_count)
+        ]
+
+    target_dir, extracted_dir = _find_effect_dir(folder_path)
+    active_dir = target_dir or extracted_dir
+    all_images = _fast_rglob(active_dir, IMAGE_EXTENSIONS) if active_dir else _fast_rglob(folder_path, IMAGE_EXTENSIONS)
+
+    def _match_prefix(imgs: List[Path], idx: int, used: set) -> str:
+        patterns = [f"{idx}_", f"{idx}-", f"{idx}."]
+        for pref in patterns:
+            for p in imgs:
+                if str(p) not in used and p.name.startswith(pref):
+                    return str(p)
+        # 单数字前缀且第二位非数字（避免 10 匹配到 1）
+        s_idx = str(idx)
+        for p in imgs:
+            if str(p) in used:
+                continue
+            if p.name.startswith(s_idx) and (len(p.name) == len(s_idx) or not p.name[len(s_idx)].isdigit()):
+                return str(p)
+        return ""
+
+    used = set()
+    slots: List[Dict[str, str]] = []
+
+    # 1. 优先精准匹配固定槽位编号
+    for i in range(fixed_count):
+        label = base_labels[i] if i < len(base_labels) else f"{i}_效果图"
+        matched = _match_prefix(all_images, i, used)
+        if matched:
+            used.add(matched)
+        slots.append({"index": i, "label": label, "path": matched})
+
+    # 2. 若存在于 03_作品效果图 且有未命名的剩余图，按顺序补齐空槽
+    if active_dir:
+        remaining = [str(p) for p in all_images if str(p) not in used]
+        rem_iter = iter(remaining)
+        for slot in slots:
+            if not slot["path"]:
+                nxt = next(rem_iter, "")
+                if nxt:
+                    slot["path"] = nxt
+                    used.add(nxt)
+
+        # 3. 小组模式开启 dynamic_extra 时，追加超出 fixed_count 的全景/特写图
+        if dynamic_extra:
+            extra_idx = fixed_count
+            for p in all_images:
+                sp = str(p)
+                if sp not in used:
+                    slots.append({
+                        "index": extra_idx,
+                        "label": f"{extra_idx}_全景特写{extra_idx - 1}",
+                        "path": sp,
+                    })
+                    used.add(sp)
+                    extra_idx += 1
+
+    return slots
+
+
+def find_thumbnail(folder_path: str) -> Optional[str]:
+    """优先使用 1_最终渲染 图作为作品卡片头图"""
+    render_images = find_render_images(folder_path)
+    if render_images:
+        for img in render_images:
+            name = os.path.basename(img)
+            if "最终渲染" in name or name.startswith("1_") or name.startswith("1-"):
+                return img
+        return render_images[0]
+    images = _fast_rglob(folder_path, IMAGE_EXTENSIONS)
+    return str(images[0]) if images else None
+
+
+# ==============================================================================
+# Word 文档定位与提取（支持智能保留高价值章节）
+# ==============================================================================
 def find_docx_file(folder_path: str) -> Optional[str]:
-    if not folder_path:
+    if not folder_path or not os.path.exists(folder_path):
         return None
-    if not os.path.exists(folder_path):
-        return None
-    
     docx_files = _fast_rglob(folder_path, [".docx"])
     if not docx_files:
         return None
-        
-    import re
-    folder_name = os.path.basename(folder_path)
-    personal_pattern = re.compile(r'^(\d{4,})[_\-\s—]*([\u4e00-\u9fa5A-Za-z]+)')
-    group_docs = []
-    
-    for f in docx_files:
-        if not personal_pattern.match(f.stem):
-            group_docs.append(f)
-            
-    if group_docs:
-        for f in group_docs:
-            if folder_name in f.name:
-                return str(f)
-        group_docs.sort(key=lambda x: x.stat().st_size, reverse=True)
-        return str(group_docs[0])
-        
-    docx_files.sort(key=lambda x: x.stat().st_size, reverse=True)
+    # 优先 04_作品论述文档 下的最大文件
+    docx_files.sort(key=lambda x: (0 if "论述文档" in str(x.parent) else 1, -x.stat().st_size))
     return str(docx_files[0])
 
-def find_personal_docx_files(folder_path: str) -> Dict[str, str]:
-    if not folder_path or not os.path.exists(folder_path):
-        return {}
-    
-    docx_files = _fast_rglob(folder_path, [".docx"])
-    personal_docs = {}
-    import re
-    personal_pattern = re.compile(r'^(\d{4,})[_\-\s—]*([\u4e00-\u9fa5A-Za-z]+)')
-    
-    for f in docx_files:
-        match = personal_pattern.match(f.stem)
-        if match:
-            student_name = match.group(2)
-            personal_docs[student_name] = str(f)
-            
-    return personal_docs
-
-def find_thumbnail(folder_path: str) -> Optional[str]:
-    if not folder_path:
-        return None
-    if not os.path.exists(folder_path):
-        return None
-    
-    # 优先从“作品效果图”文件夹获取头图
-    render_images = find_render_images(folder_path)
-    if render_images:
-        # 先寻找包含“最终渲染”的图片
-        for img in render_images:
-            if "最终渲染" in os.path.basename(img):
-                return img
-        # 如果没有，返回该文件夹下第一张图
-        return render_images[0]
-        
-    # 如果没有找到“作品效果图”文件夹或其中没有图片，则回退为整个文件夹中的第一张图
-    images = _fast_rglob(folder_path, IMAGE_EXTENSIONS)
-    if images:
-        return str(images[0])
-    return None
-
-def find_effect_images(folder_path: str) -> List[str]:
-    images = []
-    if not folder_path or not os.path.exists(folder_path):
-        return [""] * 4
-    
-    # 优先在“作品效果图”文件夹找，其次是“从文档提取的图片”
-    target_dir = None
-    extracted_dir = None
-    for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
-        for d in dirs:
-            if "作品效果图" in d:
-                target_dir = os.path.join(root, d)
-            elif "从文档提取的图片" in d:
-                extracted_dir = os.path.join(root, d)
-                
-    if not target_dir and extracted_dir:
-        target_dir = extracted_dir
-            
-    if target_dir:
-        # 找到了文件夹，获取里面的所有图片
-        all_images = _fast_rglob(target_dir, IMAGE_EXTENSIONS)
-    else:
-        # 如果没找到文件夹，搜索整个项目，但只会选取符合命名规范的图，绝不拿其他无关贴图凑数
-        all_images = _fast_rglob(folder_path, IMAGE_EXTENSIONS)
-        
-    all_images.sort(key=lambda x: x.name)
-    used_images = set()
-
-    for i in range(4):
-        prefix_underscore = f"{i}_"
-        prefix_dash = f"{i}-"
-        prefix_only = str(i)
-        found = False
-        selected_path = ""
-        
-        for img_path in all_images:
-            if img_path.name.startswith(prefix_underscore):
-                selected_path = str(img_path)
-                found = True
-                break
-        
-        if not found:
-            for img_path in all_images:
-                if img_path.name.startswith(prefix_dash):
-                    selected_path = str(img_path)
-                    found = True
-                    break
-        
-        if not found:
-            for img_path in all_images:
-                name = img_path.name
-                if name.startswith(prefix_only) and (len(name) == 1 or not name[1].isdigit()):
-                    selected_path = str(img_path)
-                    found = True
-                    break
-                    
-        # 如果没找到带前缀的：
-        # 如果有作品效果图文件夹，里面有学生传的效果图，我们可以按顺序拿来展示
-        if not found and target_dir:
-            for img_path in all_images:
-                p = str(img_path)
-                if p not in used_images:
-                    selected_path = p
-                    found = True
-                    break
-
-        if found and selected_path:
-            if selected_path in used_images:
-                for img_path in all_images:
-                    p = str(img_path)
-                    if p not in used_images:
-                        selected_path = p
-                        break
-            images.append(selected_path)
-            used_images.add(selected_path)
-        else:
-            # 没有足够的图，填充空字符串，前端不会渲染其他无关图来凑数
-            images.append("")
-    
-    return images
-
-def find_personal_images(folder_path: str, members: List[Dict]) -> Dict[str, str]:
-    images = {}
-    if not folder_path or not os.path.exists(folder_path):
-        return images
-    
-    all_images = _fast_rglob(folder_path, IMAGE_EXTENSIONS)
-        
-    for member in members:
-        name = member.get("student_name", "").strip()
-        if not name:
-            continue
-            
-        for img_path in all_images:
-            img_name = img_path.name
-            if "个人展示" in img_name and name in img_name:
-                images[name] = str(img_path)
-    return images
-
-def find_render_images(folder_path: str) -> List[str]:
-    """寻找 '03_作品效果图' 文件夹并返回其中的所有图片路径"""
-    images = []
-    if not folder_path or not os.path.exists(folder_path):
-        return images
-    
-    target_dir = None
-    extracted_dir = None
-    for root, dirs, files in os.walk(folder_path):
-        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS]
-        for d in dirs:
-            if "作品效果图" in d:
-                target_dir = os.path.join(root, d)
-            elif "从文档提取的图片" in d:
-                extracted_dir = os.path.join(root, d)
-            
-    if target_dir:
-        all_images = _fast_rglob(target_dir, IMAGE_EXTENSIONS)
-        if all_images:
-            return [str(img) for img in all_images]
-            
-    if extracted_dir:
-        all_images = _fast_rglob(extracted_dir, IMAGE_EXTENSIONS)
-        if all_images:
-            return [str(img) for img in all_images]
-        
-    return images
 
 def extract_and_save_docx_images(docx_path: str, output_dir: str) -> List[str]:
-    """从 docx 提取图片并保存到 output_dir，返回保存的文件路径列表"""
-    saved_images = []
+    saved_images: List[str] = []
     try:
         doc = Document(docx_path)
         os.makedirs(output_dir, exist_ok=True)
@@ -410,50 +378,48 @@ def extract_and_save_docx_images(docx_path: str, output_dir: str) -> List[str]:
             if "image" in rel.reltype:
                 image_data = rel.target_part.blob
                 content_type = rel.target_part.content_type
-                ext = content_type.split('/')[-1] if content_type else "png"
-                if ext == "jpeg": ext = "jpg"
+                ext = content_type.split("/")[-1] if content_type else "png"
+                if ext == "jpeg":
+                    ext = "jpg"
                 img_path = os.path.join(output_dir, f"doc_img_{img_index}.{ext}")
                 with open(img_path, "wb") as f:
                     f.write(image_data)
                 saved_images.append(img_path)
                 img_index += 1
     except Exception as e:
-        logger.error(f"Error extracting images from {docx_path}: {e}")
+        logger.error(f"从 {docx_path} 提取图片失败: {e}")
     return saved_images
 
-def find_max_files(folder_path: str) -> List[Dict[str, str]]:
-    if not folder_path:
-        return []
-    if not os.path.exists(folder_path):
-        return []
-    
-    source_files = _fast_rglob(folder_path, [".max", ".blend", ".ma", ".mb", ".c4d"])
-        
-    if not source_files:
-        return []
-    
-    source_files.sort(key=lambda x: x.stat().st_size, reverse=True)
-    
-    result = []
-    for f in source_files:
-        size_mb = f.stat().st_size / (1024 * 1024)
-        result.append({
-            "name": f.name,
-            "path": str(f),
-            "size": f"{size_mb:.1f} MB"
-        })
-    return result
+
+def smart_truncate_document(text: str, max_chars: int = 8000) -> str:
+    """
+    智能截断超长文档：保留前段核心内容 + 优先抽取含「AI工具使用声明」「分工」「总结」的关键段落，
+    防止简单截断把末尾成员分工表和 AI 声明切掉。
+    """
+    if len(text) <= max_chars:
+        return text
+
+    head_budget = int(max_chars * 0.65)
+    head = text[:head_budget]
+    tail = text[head_budget:]
+
+    keywords = ("AI", "人工智能", "分工", "工作量", "组长", "组员", "学号", "总结", "反思", "声明")
+    key_lines = [line for line in tail.splitlines() if any(k in line for k in keywords)]
+    key_block = "\n".join(key_lines)
+    remain_budget = max_chars - head_budget - 100
+    if len(key_block) > remain_budget:
+        key_block = key_block[:remain_budget]
+
+    if key_block:
+        return f"{head}\n\n...[中段略，以下保留关键声明与分工段落]...\n{key_block}"
+    return head + "...[截断]"
+
 
 def extract_docx_content(docx_path: str, as_html: bool = False) -> str:
-    """
-    提取DOCX文档内容。
-    如果是 batch grading 需要纯文本，as_html=False。
-    如果是 Web 显示，as_html=True。
-    """
     if as_html:
         return _extract_docx_html(docx_path)
-    else:
-        return _extract_docx_text(docx_path)
+    return _extract_docx_text(docx_path)
+
 
 def _extract_docx_text(docx_path: str) -> str:
     try:
@@ -461,110 +427,89 @@ def _extract_docx_text(docx_path: str) -> str:
         full_text = []
         for para in doc.paragraphs:
             if para.text.strip():
-                full_text.append(para.text)
+                full_text.append(para.text.strip())
         for table in doc.tables:
             for row in table.rows:
-                row_text = []
-                for cell in row.cells:
-                    if cell.text.strip():
-                        row_text.append(cell.text.strip())
+                row_text = [cell.text.strip().replace("\n", " ") for cell in row.cells if cell.text.strip()]
                 if row_text:
                     full_text.append(" | ".join(row_text))
-        return '\n'.join(full_text)
+        return "\n".join(full_text)
     except Exception as e:
-        logger.error(f"Error reading {docx_path}: {e}")
+        logger.error(f"读取 Word 失败 {docx_path}: {e}")
         return ""
 
+
 def _extract_docx_html(docx_path: str) -> str:
-    import base64
-    from docx.oxml.ns import qn
-    
     try:
         doc = Document(docx_path)
         html_parts = []
         image_cache = {}
-        try:
-            for rel in doc.part.rels.values():
-                if "image" in rel.reltype:
+        for rel in doc.part.rels.values():
+            if "image" in rel.reltype:
+                try:
                     image_data = rel.target_part.blob
-                    content_type = rel.target_part.content_type
-                    mime = content_type if content_type else "image/png"
-                    b64_data = base64.b64encode(image_data).decode('utf-8')
+                    mime = rel.target_part.content_type or "image/png"
+                    b64_data = base64.b64encode(image_data).decode("utf-8")
                     image_cache[rel.rId] = f"data:{mime};base64,{b64_data}"
-        except Exception as e:
-            pass
-            
+                except Exception:
+                    pass
+
         for element in doc.element.body:
-            if element.tag.endswith('p'):
+            if element.tag.endswith("p"):
                 para_html = _process_paragraph(element, image_cache)
                 if para_html:
                     html_parts.append(para_html)
-            elif element.tag.endswith('tbl'):
+            elif element.tag.endswith("tbl"):
                 table_html = _process_table(element)
                 if table_html:
                     html_parts.append(table_html)
-        
-        if not html_parts:
-            return "<div class='empty-doc'>文档内容为空</div>"
-        
-        return "\n".join(html_parts)
-        
+
+        return "\n".join(html_parts) if html_parts else "<div class='empty-doc'>文档内容为空</div>"
     except Exception as e:
-        return f"<div class='error-doc'>无法读取文档: {str(e)}</div>"
+        return f"<div class='error-doc'>无法读取文档: {_escape_html(str(e))}</div>"
+
 
 def _process_paragraph(para_element, image_cache: dict) -> str:
     from docx.oxml.ns import qn
     html_content = []
-    
+    seen_rids = set()
+
     for child in para_element.iter():
-        if child.tag.endswith('}t'):
+        if child.tag.endswith("}t"):
             text = child.text or ""
             if text.strip():
                 html_content.append(_escape_html(text))
-        elif child.tag.endswith('}blip'):
-            embed_attr = child.get(qn('r:embed'))
-            if embed_attr and embed_attr in image_cache:
-                img_src = image_cache[embed_attr]
-                html_content.append(f'<img src="{img_src}" class="doc-img max-w-full h-auto my-4 rounded shadow-sm" />')
-                
-    for drawing in para_element.iter():
-        if drawing.tag.endswith('}drawing'):
-            for blip in drawing.iter():
-                if blip.tag.endswith('}blip'):
-                    embed_attr = blip.get(qn('r:embed'))
-                    if embed_attr and embed_attr in image_cache:
-                        img_tag = f'<img src="{image_cache[embed_attr]}" class="doc-img max-w-full h-auto my-4 rounded shadow-sm" />'
-                        if img_tag not in html_content:
-                            html_content.append(img_tag)
-                            
+        elif child.tag.endswith("}blip"):
+            embed_attr = child.get(qn("r:embed"))
+            if embed_attr and embed_attr in image_cache and embed_attr not in seen_rids:
+                seen_rids.add(embed_attr)
+                html_content.append(f'<img src="{image_cache[embed_attr]}" class="doc-img max-w-full h-auto my-4 rounded shadow-sm" />')
+
     content = "".join(html_content).strip()
-    if content:
-        return f"<p class='my-2 text-gray-700 leading-relaxed'>{content}</p>"
-    return ""
+    return f"<p class='my-2 text-gray-700 leading-relaxed'>{content}</p>" if content else ""
+
 
 def _process_table(table_element) -> str:
     rows_html = []
     for tr in table_element.iter():
-        if tr.tag.endswith('}tr'):
+        if tr.tag.endswith("}tr"):
             cells_html = []
             for tc in tr.iter():
-                if tc.tag.endswith('}tc'):
-                    cell_text = []
-                    for t in tc.iter():
-                        if t.tag.endswith('}t'):
-                            if t.text:
-                                cell_text.append(_escape_html(t.text))
+                if tc.tag.endswith("}tc"):
+                    cell_text = [_escape_html(t.text) for t in tc.iter() if t.tag.endswith("}t") and t.text]
                     cells_html.append(f"<td class='border border-gray-300 px-4 py-2'>{''.join(cell_text)}</td>")
             if cells_html:
                 rows_html.append(f"<tr>{''.join(cells_html)}</tr>")
-    
     if rows_html:
         return f"<div class='overflow-x-auto my-4'><table class='min-w-full border-collapse border border-gray-300'>{''.join(rows_html)}</table></div>"
     return ""
 
+
 def _escape_html(text: str) -> str:
-    return (text.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace('"', "&quot;")
-            .replace("'", "&#39;"))
+    return (
+        text.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#39;")
+    )

@@ -140,74 +140,77 @@ class GeminiProvider(BaseLLM):
         
         max_retries = 1
         attempt = 0
-        
-        while True:
-            try:
-                parts = []
-                if files:
-                    for f in files:
-                        if isinstance(f, types.File):
-                            parts.append(types.Part.from_uri(file_uri=f.uri, mime_type=f.mime_type))
-                        else:
-                            uploaded_file = self.upload_file(f)
-                            parts.append(types.Part.from_uri(file_uri=uploaded_file.uri, mime_type=uploaded_file.mime_type))
-                            
-                parts.append(types.Part.from_text(text=fallback_prompt))
-                
-                config = types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=schema
-                )
-                if system_instruction:
-                    config.system_instruction = system_instruction
-                
-                response = self.client.models.generate_content(
-                    model=self.model_name,
-                    contents=[types.Content(role="user", parts=parts)],
-                    config=config
-                )
-                
-                if response.text:
-                    text = response.text.strip()
-                    # 尝试清理 Markdown json 代码块标记
-                    text = re.sub(r"^```(?:json)?\n?(.*?)\n?```$", r"\1", text, flags=re.DOTALL | re.IGNORECASE).strip()
-                    # 寻找大括号
-                    start_idx = text.find("{")
-                    end_idx = text.rfind("}")
-                    if start_idx != -1 and end_idx != -1 and end_idx >= start_idx:
-                        text = text[start_idx:end_idx+1]
-                    return json.loads(text)
-                else:
-                    raise ValueError("模型未返回有效响应")
-                    
-            except QuotaExceededError:
-                logger.info("  [重试] 使用新 Key 重新请求...")
-                attempt = 0
-                continue
-            except json.JSONDecodeError as e:
-                logger.warning(f"  [!] JSON 解析失败，模型返回内容可能不符合规范: {e}")
-                # 抛出异常由上层处理或重试机制处理
-                raise ValueError(f"模型返回内容无法解析为 JSON: {response.text}")
-            except Exception as e:
-                if self._is_quota_error(e):
-                    if attempt < max_retries:
-                        delay = 5 * (2 ** attempt)
-                        logger.info(f"  [重试] 遇到频率限制 (429)，等待 {delay} 秒后重试 (第 {attempt + 1}/{max_retries} 次)...")
-                        time.sleep(delay)
-                        attempt += 1
-                        continue
+        auto_uploaded_files = []
+
+        try:
+            while True:
+                try:
+                    parts = []
+                    if files:
+                        for f in files:
+                            if isinstance(f, types.File):
+                                parts.append(types.Part.from_uri(file_uri=f.uri, mime_type=f.mime_type))
+                            else:
+                                uploaded_file = self.upload_file(f)
+                                auto_uploaded_files.append(uploaded_file)
+                                parts.append(types.Part.from_uri(file_uri=uploaded_file.uri, mime_type=uploaded_file.mime_type))
+
+                    parts.append(types.Part.from_text(text=fallback_prompt))
+
+                    config = types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=schema
+                    )
+                    if system_instruction:
+                        config.system_instruction = system_instruction
+
+                    response = self.client.models.generate_content(
+                        model=self.model_name,
+                        contents=[types.Content(role="user", parts=parts)],
+                        config=config
+                    )
+
+                    if response.text:
+                        text = response.text.strip()
+                        text = re.sub(r"^```(?:json)?\n?(.*?)\n?```$", r"\1", text, flags=re.DOTALL | re.IGNORECASE).strip()
+                        start_idx = text.find("{")
+                        end_idx = text.rfind("}")
+                        if start_idx != -1 and end_idx != -1 and end_idx >= start_idx:
+                            text = text[start_idx:end_idx + 1]
+                        return json.loads(text)
                     else:
-                        try:
-                            self._handle_quota_error(e)
-                        except QuotaExceededError:
-                            logger.info("  [重试] 切换新 Key 后重新请求...")
-                            attempt = 0
+                        raise ValueError("模型未返回有效响应")
+
+                except QuotaExceededError:
+                    logger.info("  [重试] 使用新 Key 重新请求...")
+                    attempt = 0
+                    continue
+                except json.JSONDecodeError as e:
+                    logger.warning(f"  [!] JSON 解析失败，模型返回内容可能不符合规范: {e}")
+                    raise ValueError(f"模型返回内容无法解析为 JSON: {response.text}")
+                except Exception as e:
+                    if self._is_quota_error(e):
+                        if attempt < max_retries:
+                            delay = 5 * (2 ** attempt)
+                            logger.info(f"  [重试] 遇到频率限制 (429)，等待 {delay} 秒后重试 (第 {attempt + 1}/{max_retries} 次)...")
+                            time.sleep(delay)
+                            attempt += 1
                             continue
-                        except AllQuotasExceededError:
-                            logger.error(f"\n  [!] 严重错误：已到达大模型使用限额，且重试后依然受限。程序即将退出。")
-                            sys.exit(1)
-                else:
-                    raise
+                        else:
+                            try:
+                                self._handle_quota_error(e)
+                            except QuotaExceededError:
+                                logger.info("  [重试] 切换新 Key 后重新请求...")
+                                attempt = 0
+                                continue
+                            except AllQuotasExceededError:
+                                logger.error("\n  [!] 严重错误：所有 API Key 均已到达限额。")
+                                raise
+                    else:
+                        raise
+        finally:
+            for uf in auto_uploaded_files:
+                self.delete_file(uf)
 
     def upload_file(self, file_path: str, display_name: str = None) -> types.File:
         """上传文件到 Gemini File API"""

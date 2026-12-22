@@ -22,29 +22,41 @@ class OpenAIProvider(BaseLLM):
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str | list[str],
         model_name: str,
         base_url: str | None = None
     ):
         """
-        初始化 OpenAI Provider
-        
-        Args:
-            api_key: API 密钥
-            model_name: 模型名称 (如 "gpt-4o", "gpt-3.5-turbo")
-            base_url: 自定义 API 地址 (可选)
+        初始化 OpenAI Provider（支持多 Key 轮换）
         """
         super().__init__(api_key, model_name, base_url)
-        
-        # 构建 OpenAI 客户端
+        self._current_key_index = 0
+        self._exhausted_keys = set()
+        self.api_keys = [k for k in self.api_keys if k and k != "YOUR_API_KEY_HERE"]
+        if not self.api_keys:
+            raise ValueError("没有可用的 OpenAI API Key")
+        self.api_key = self.api_keys[0]
+        self.client = self._create_client()
+
+    def _create_client(self) -> OpenAI:
         client_kwargs = {
-            "api_key": api_key,
-            "default_headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
+            "api_key": self.api_keys[self._current_key_index],
+            "default_headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
         }
-        if base_url:
-            client_kwargs["base_url"] = base_url
-            
-        self.client = OpenAI(**client_kwargs)
+        if self.base_url:
+            client_kwargs["base_url"] = self.base_url
+        return OpenAI(**client_kwargs)
+
+    def _switch_to_next_key(self) -> bool:
+        self._exhausted_keys.add(self._current_key_index)
+        for i in range(len(self.api_keys)):
+            if i not in self._exhausted_keys:
+                self._current_key_index = i
+                self.api_key = self.api_keys[i]
+                self.client = self._create_client()
+                logger.info(f"  [切换] OpenAI 切换到 API Key #{i + 1}")
+                return True
+        return False
 
     def generate(self, prompt: str) -> str:
         """
@@ -181,9 +193,10 @@ class OpenAIProvider(BaseLLM):
                         logger.info(f"  [重试] 遇到 429 频率限制，等待 {delay} 秒后重试 (第 {attempt + 1}/{max_retries} 次)...")
                         time.sleep(delay)
                         continue
+                    elif self._switch_to_next_key():
+                        continue
                     else:
-                        logger.error(f"\n  [!] 严重错误：已到达大模型使用限额，且重试后依然受限。程序即将退出。")
-                        sys.exit(1)
+                        raise RuntimeError("所有 OpenAI API Key 均已到达频率/配额限额") from e
                 elif use_json_object and ("400" in error_msg or "response_format" in error_msg or "not supported" in error_msg):
                     if attempt < max_retries:
                         logger.warning(f"  [警告] API 可能不支持 response_format={{'type': 'json_object'}}，尝试降级为普通文本模式重试...")

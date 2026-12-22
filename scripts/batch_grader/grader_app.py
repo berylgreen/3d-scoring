@@ -1,478 +1,301 @@
+# -*- coding: utf-8 -*-
+"""
+双轨制 / 配置驱动批量评分核心引擎
+支持：
+- 全量断点续跑（跳过已评分作品）
+- 按轨道运行 (--track individual | group | all)
+- 单作品精准重评 (--work-id <work_id>)，供 Web 端「AI 重评」直接调用
+- 自动联动 Blender 5.3 FBX 几何体检并注入 Prompt
+- 基于 RubricConfig 的强类型分数校验与边界裁剪
+"""
+
+import argparse
 import os
 import sys
-import json
+import time
 import traceback
 from pathlib import Path
+from typing import Any, Dict, List, Optional
 
-# Add project root to sys.path
 SCRIPT_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = SCRIPT_DIR.parent
-sys.path.insert(0, str(PROJECT_ROOT))
+SCRIPTS_ROOT = SCRIPT_DIR.parent
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from core.config import settings
 from core.factory import LLMFactory
+from core.logger import logger
+from core.storage import get_storage
 from core.data_loader import (
-    collect_targets_from_disk,
-    find_video_file,
+    sync_disk_to_db,
     find_docx_file,
     extract_docx_content,
-    JSON_DATA_PATH,
-    find_personal_docx_files,
-    find_render_images
+    smart_truncate_document,
+    find_render_images,
+    extract_and_save_docx_images,
+    find_video_file,
 )
+from tools.inspect_fbx import inspect_work_folder, format_fbx_metrics_for_prompt
 from batch_grader import prompts
-import re
-from core.logger import logger
 
-def extract_names_from_string(text):
-    """提取组长、组员名字的简单启发式"""
-    names = []
-    leaders = re.findall(r'组长([\u4e00-\u9fa5]{2,4})', text)
-    members = re.findall(r'组员([\u4e00-\u9fa5]{2,4})', text)
-    for l in leaders: names.append(f"组长: {l}")
-    for m in members: names.append(f"组员: {m}")
-    if not names:
-        clean_text = re.sub(r'组长|组员|23数媒|3D建模|三维', ' ', text)
-        clean_text = re.sub(r'[0-9\(\)\.（）\-_]', ' ', clean_text)
-        parts = clean_text.split()
-        for p in parts:
-             if len(p) >= 2 and len(p) <= 4 and p not in ['作业', '作品', '提交', '考试', '最终', '渲染']:
-                 names.append(p)
-    return names
 
-def get_file_structure(directory):
-    files = []
+def get_file_structure(directory: str, limit: int = 80) -> str:
+    """递归列出关键文件结构（最多 limit 条）"""
+    items: List[str] = []
+    ignore = {"__pycache__", ".git", "Library", "node_modules"}
     try:
-        for filename in os.listdir(directory):
-            if os.path.isfile(os.path.join(directory, filename)):
-                files.append(filename)
+        for root, dirs, files in os.walk(directory):
+            dirs[:] = [d for d in dirs if d not in ignore]
+            rel_root = os.path.relpath(root, directory)
+            for fn in sorted(files):
+                if fn.startswith("~$"):
+                    continue
+                rel_path = fn if rel_root == "." else os.path.join(rel_root, fn)
+                items.append(rel_path)
+                if len(items) >= limit:
+                    return "\n".join(items) + "\n...[更多文件已省略]"
     except Exception:
         pass
-    return files
+    return "\n".join(items) if items else "(空目录)"
 
-class Evaluator:
-    def __init__(self):
-        logger.info("Initializing LLM...")
-        factory = LLMFactory(config_path=str(PROJECT_ROOT / "config" / "settings.yaml"))
+
+class DualTrackEvaluator:
+    def __init__(self, skip_fbx: bool = False):
+        logger.info("正在初始化 LLM 客户端...")
+        factory = LLMFactory(config_path=str(SCRIPTS_ROOT / "config" / "settings.yaml"))
         self.llm = factory.create_llm()
+        self.storage = get_storage()
+        self.skip_fbx = skip_fbx
 
-    def grade_target(self, target: dict) -> dict:
-        """根据配置，对目标（学生或小组）进行评分"""
-        folder_path = target["folder_path"]
-        target_name = target.get("folder_name", "")
-        
-        # 提取共有资源：文档
+    def _prepare_document_and_images(self, work: Dict[str, Any]) -> tuple[str, List[str]]:
+        folder_path = work["folder_path"]
+        track = work["track"]
+
         docx_path = find_docx_file(folder_path)
         if docx_path:
-            document_content = extract_docx_content(docx_path, as_html=False)
-            if len(document_content) > 6000:
-                document_content = document_content[:6000] + "...[截断]"
+            raw_text = extract_docx_content(docx_path, as_html=False)
+            document_content = smart_truncate_document(raw_text, max_chars=8000)
         else:
-            document_content = "未找到报告文档。"
-            
-        # 增加处理个人文档
-        personal_docs = find_personal_docx_files(folder_path)
-        if personal_docs:
-            combined_content = f"【小组论述总报告】:\n{document_content}\n\n"
-            for student_name, p_path in personal_docs.items():
-                p_content = extract_docx_content(p_path, as_html=False)
-                if len(p_content) > 3000:
-                    p_content = p_content[:3000] + "...[截断]"
-                combined_content += f"【组员 {student_name} 的个人论述文档】:\n{p_content}\n\n"
-            document_content = combined_content
+            document_content = "未找到论述报告文档 (.docx)。"
 
-        # 增加未提交图片的惩罚逻辑与提取逻辑
-        from core.data_loader import extract_and_save_docx_images
-        
         render_images = find_render_images(folder_path)
         extracted_from_doc = False
-        
         if not render_images and docx_path:
             output_dir = os.path.join(folder_path, "从文档提取的图片")
             if not os.path.exists(output_dir) or not os.listdir(output_dir):
                 extract_and_save_docx_images(docx_path, output_dir)
-            
-            # 重新获取图片列表
             render_images = find_render_images(folder_path)
-            
+
         if render_images and any("从文档提取的图片" in img for img in render_images):
             extracted_from_doc = True
-            
+
+        penalty_key, penalty_cap = settings.RUBRIC.get_doc_penalty(track)
         if extracted_from_doc:
-            penalty_msg = "\n\n[系统特别提示]：该作品未按要求独立提交渲染图片，当前给到你的效果图是本系统直接从其Word文档中提取出来的。因此，请在**文档整理/规范性（如 document, documentation 等相关评分项）**的评分中给予惩罚，该项评分不得超过5分（满分一般10分，请给0-5分区间的值）。"
-            document_content += penalty_msg
+            document_content += (
+                f"\n\n[系统特别提示]：该作品未按要求在 03_作品效果图 中独立提交图片，当前图片是从 Word 文档提取的。"
+                f"请在 `{penalty_key}` 维度严格扣分，该项得分不得超过 {penalty_cap} 分。"
+            )
         elif not render_images:
-            from core.data_loader import find_video_file
-            video_path = find_video_file(folder_path)
+            video_path = find_video_file(folder_path) if settings.RUBRIC.supports_video else None
             if not video_path:
-                penalty_msg = "\n\n[严重警告]：该学生/小组【完全没有提交任何视觉作品】（既没有视频，也没有任何效果图片，连文档里都没有图片）。你无法看到任何实际作品成果，只能看到文字报告。因此，你**必须**在所有视觉、技术和表现相关的评分项（如建模、材质、动画、渲染、视觉质量、工作量等）给出0分，**绝不能仅凭文档中的文字自述或自夸给出任何分数**！"
-                document_content += penalty_msg
+                document_content += (
+                    "\n\n[严重警告]：该作品【完全没有提交任何视觉图片或视频】（连文档内也无图片）。"
+                    "你无法看到任何实际三维成果，所有视觉与技术实现相关维度必须给 0 分，严禁凭文字自述给分！"
+                )
 
-        # 区分课程和模式
-        if settings.COURSE_TYPE == "animation":
-            return self._grade_animation(target_name, folder_path, document_content)
-        elif settings.COURSE_TYPE == "3d_comprehensive":
-            return self._grade_3d_comprehensive(target_name, folder_path, document_content)
-        else:
-            return self._grade_modeling(target_name, folder_path, document_content)
+        # 限制单次上传图片上限为 12 张，防止超出模型上下文/Token 限制
+        return document_content, render_images[:12]
 
-    def _grade_animation(self, target_name, folder_path, document_content):
-        # Animation 模式下，上传视频
-        video_path = find_video_file(folder_path)
+    def _ensure_fbx_metrics(self, work: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if self.skip_fbx or not settings.RUBRIC.supports_fbx_inspect:
+            return work.get("fbx_metrics")
+        if work.get("fbx_metrics") and work["fbx_metrics"].get("status") == "ok":
+            return work["fbx_metrics"]
+
+        logger.info(f"  [FBX体检] 正在使用 Blender 解析 {work['folder_name']} ...")
+        metrics = inspect_work_folder(work["folder_path"])
+        self.storage.save_fbx_metrics(work["work_id"], metrics)
+        return metrics
+
+    def grade_work(self, work: Dict[str, Any], clear_teacher_override: bool = False) -> Dict[str, Any]:
+        track = work["track"]
+        folder_path = work["folder_path"]
+
+        fbx_metrics = self._ensure_fbx_metrics(work)
+        fbx_metrics_text = format_fbx_metrics_for_prompt(fbx_metrics)
+        document_content, render_images = self._prepare_document_and_images(work)
+        file_list_str = get_file_structure(folder_path)
+
+        # 上传媒体资源
+        uploaded_files = []
         uploaded_video = None
-        if video_path and settings.ENABLE_LLM_GRADING:
+        if settings.RUBRIC.supports_video:
+            video_path = find_video_file(folder_path)
+            if video_path:
+                try:
+                    uploaded_video = self.llm.upload_file(video_path)
+                    uploaded_files.append(uploaded_video)
+                except Exception as e:
+                    logger.warning(f"  [警告] 视频上传失败: {e}")
+
+        for img_path in render_images:
             try:
-                uploaded_video = self.llm.upload_file(video_path)
+                display_name = os.path.basename(img_path)
+                up_img = self.llm.upload_file(img_path, display_name=display_name)
+                uploaded_files.append(up_img)
+                logger.info(f"  [图片上传] {display_name}")
             except Exception as e:
-                logger.warning(f"  [警告] 视频上传失败: {e}")
-                
-        render_images = find_render_images(folder_path)
-        uploaded_images = []
-        if settings.ENABLE_LLM_GRADING:
-            for img_path in render_images:
-                try:
-                    display_name = os.path.basename(img_path)
-                    up_img = self.llm.upload_file(img_path, display_name=display_name)
-                    uploaded_images.append(up_img)
-                    logger.info(f"  [图片上传] 成功上传效果图: {display_name}")
-                except Exception as e:
-                    logger.warning(f"  [警告] 图片 {img_path} 上传失败: {e}")
-        
+                logger.warning(f"  [警告] 图片 {img_path} 上传失败: {e}")
+
         try:
-            if settings.GRADING_MODE == "individual":
-                prompt = prompts.ANIMATION_INDIVIDUAL_PROMPT.format(
-                    target_name=target_name,
-                    document_content=document_content
+            scores_schema = settings.RUBRIC.build_json_schema_for_scores(track)
+            if track == "individual":
+                prompt = prompts.MODELING_2026_INDIVIDUAL_PROMPT.format(
+                    target_name=work["folder_name"],
+                    student_id=work.get("student_id") or "未解析",
+                    student_name=work.get("student_name") or "未解析",
+                    project_name=work.get("project_name") or work["folder_name"],
+                    file_list_str=file_list_str,
+                    fbx_metrics_text=fbx_metrics_text,
+                    document_content=document_content,
                 )
-            else:
-                # Group
-                known_names = extract_names_from_string(target_name)
-                prompt = prompts.ANIMATION_GROUP_PROMPT.format(
-                    target_name=target_name,
-                    known_names=known_names,
-                    document_content=document_content
-                )
-                
-            schema = {
-                "type": "object",
-                "properties": {
-                    "group_info": {
-                        "type": "object",
-                        "properties": {
-                            "scores": {
-                                "type": "object",
-                                "properties": {
-                                    "creativity": {"type": "integer"},
-                                    "storyboard": {"type": "integer"},
-                                    "modeling": {"type": "integer"},
-                                    "basic_tech": {"type": "integer"},
-                                    "adv_tech": {"type": "integer"},
-                                    "fluency": {"type": "integer"},
-                                    "rendering": {"type": "integer"},
-                                    "post_production": {"type": "integer"},
-                                    "visual_quality": {"type": "integer"},
-                                    "document": {"type": "integer"}
-                                }
-                            },
-                            "workload_comment": {"type": "string"},
-                            "comments": {"type": "string"}
-                        }
+                schema = {
+                    "type": "object",
+                    "properties": {
+                        "scores": scores_schema,
+                        "uses_ai": {"type": "boolean"},
+                        "ai_declaration": {"type": "string"},
+                        "workload_comment": {"type": "string"},
+                        "comments": {"type": "string"},
                     },
-                    "individuals": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "student_id": {"type": "string"},
-                                "student_name": {"type": "string"},
-                                "task_description": {"type": "string"},
-                                "individual_score": {"type": "integer"},
-                                "individual_comment": {"type": "string"}
-                            }
-                        }
-                    }
+                    "required": ["scores", "uses_ai", "ai_declaration", "comments"],
                 }
-            }
-
-            files = []
-            if uploaded_video:
-                files.append(uploaded_video)
-            files.extend(uploaded_images)
-            result = self.llm.generate_structured(prompt, schema=schema, files=files)
-            
-            # Post process format into consistent JSON format for data loader
-            class_name = os.path.basename(os.path.dirname(folder_path))
-            
-            group_info = result.setdefault("group_info", {})
-            group_info["group_name"] = target_name
-            scores = group_info.get("scores", {})
-            group_info["total_group_score"] = sum(scores.values()) if scores else 0
-            group_info["folder_path"] = folder_path
-            
-            return result
-                
-        finally:
-            if uploaded_video:
-                self.llm.delete_file(uploaded_video)
-            for img in uploaded_images:
-                try:
-                    self.llm.delete_file(img)
-                except Exception:
-                    pass
-
-    def _grade_modeling(self, target_name, folder_path, document_content):
-        file_list = get_file_structure(folder_path)
-        file_list_str = "\n".join(file_list[:100]) # limit to 100 files
-        
-        render_images = find_render_images(folder_path)
-        uploaded_images = []
-        if settings.ENABLE_LLM_GRADING:
-            for img_path in render_images:
-                try:
-                    display_name = os.path.basename(img_path)
-                    up_img = self.llm.upload_file(img_path, display_name=display_name)
-                    uploaded_images.append(up_img)
-                    logger.info(f"  [图片上传] 成功上传效果图: {display_name}")
-                except Exception as e:
-                    logger.warning(f"  [警告] 图片 {img_path} 上传失败: {e}")
-        
-        try:
-            if settings.GRADING_MODE == "group":
-                known_names = extract_names_from_string(target_name)
-                prompt = prompts.MODELING_GROUP_PROMPT.format(
-                    target_name=target_name,
+            else:
+                known_names = [m["student_name"] for m in work.get("members", [])]
+                prompt = prompts.MODELING_2026_GROUP_BONUS_PROMPT.format(
+                    target_name=work["folder_name"],
                     known_names=known_names,
                     file_list_str=file_list_str,
-                    document_content=document_content
+                    fbx_metrics_text=fbx_metrics_text,
+                    document_content=document_content,
                 )
-            else:
-                # Individual modeling logic
-                prompt = prompts.MODELING_INDIVIDUAL_PROMPT.format(
-                    file_list_str=file_list_str,
-                    document_content=document_content
-                )
-                
-            schema = {
-                "type": "object",
-                "properties": {
-                    "group_info": {
-                        "type": "object",
-                        "properties": {
-                            "scores": {
+                schema = {
+                    "type": "object",
+                    "properties": {
+                        "scores": scores_schema,
+                        "uses_ai": {"type": "boolean"},
+                        "ai_declaration": {"type": "string"},
+                        "workload_comment": {"type": "string"},
+                        "comments": {"type": "string"},
+                        "members": {
+                            "type": "array",
+                            "items": {
                                 "type": "object",
                                 "properties": {
-                                    "theme_creativity": {"type": "integer"},
-                                    "difficulty_workload": {"type": "integer"},
-                                    "modeling_accuracy": {"type": "integer"},
-                                    "model_details": {"type": "integer"},
-                                    "topology": {"type": "integer"},
-                                    "materials_textures": {"type": "integer"},
-                                    "uv_mapping": {"type": "integer"},
-                                    "lighting_rendering": {"type": "integer"},
-                                    "visual_quality": {"type": "integer"},
-                                    "documentation": {"type": "integer"}
-                                }
+                                    "student_id": {"type": "string"},
+                                    "student_name": {"type": "string"},
+                                    "role_description": {"type": "string"},
+                                    "workload_percent": {"type": "number"},
+                                    "individual_comment": {"type": "string"},
+                                },
+                                "required": ["student_name"],
                             },
-                            "workload_comment": {"type": "string"},
-                            "comments": {"type": "string"}
-                        }
+                        },
                     },
-                    "individuals": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "student_id": {"type": "string"},
-                                "student_name": {"type": "string"},
-                                "task_description": {"type": "string"},
-                                "individual_score": {"type": "integer"},
-                                "individual_comment": {"type": "string"}
-                            }
-                        }
-                    }
+                    "required": ["scores", "uses_ai", "comments", "members"],
                 }
-            }
-                
-            files = []
-            files.extend(uploaded_images)
-            result = self.llm.generate_structured(prompt, schema=schema, files=files)
-            
-            # Post process format into consistent JSON format for data loader
-            class_name = os.path.basename(os.path.dirname(folder_path))
-            
-            group_info = result.setdefault("group_info", {})
-            group_info["group_name"] = target_name
-            scores = group_info.get("scores", {})
-            group_info["total_group_score"] = sum(scores.values()) if scores else 0
-            group_info["folder_path"] = folder_path
-            
-            return result
-        
+
+            result = self.llm.generate_structured(prompt=prompt, schema=schema, files=uploaded_files)
+
+            # 强类型校验与边界裁剪
+            cleaned_scores = settings.RUBRIC.validate_and_clamp_scores(track, result.get("scores"))
+            uses_ai = bool(result.get("uses_ai", False))
+            ai_declaration = str(result.get("ai_declaration", "") or "")
+            comments = str(result.get("comments", "") or "")
+            workload_comment = str(result.get("workload_comment", "") or "")
+            members = result.get("members") if track == "group" else None
+
+            self.storage.save_ai_grading(
+                work_id=work["work_id"],
+                scores=cleaned_scores,
+                comments=comments,
+                workload_comment=workload_comment,
+                uses_ai=uses_ai,
+                ai_declaration=ai_declaration,
+                members=members,
+                clear_teacher_override=clear_teacher_override,
+            )
+
+            total = sum(cleaned_scores.values())
+            logger.info(f"  [完成] {work['work_id']} -> 总分: {total}, uses_ai={uses_ai}")
+            return {"work_id": work["work_id"], "total_score": total, "scores": cleaned_scores}
         finally:
-            for img in uploaded_images:
+            for uf in uploaded_files:
                 try:
-                    self.llm.delete_file(img)
+                    self.llm.delete_file(uf)
                 except Exception:
                     pass
 
-    def _grade_3d_comprehensive(self, target_name, folder_path, document_content):
-        # 3D综合 模式下，也会上传视频
-        video_path = find_video_file(folder_path)
-        uploaded_video = None
-        if video_path and settings.ENABLE_LLM_GRADING:
-            try:
-                uploaded_video = self.llm.upload_file(video_path)
-            except Exception as e:
-                logger.warning(f"  [警告] 视频上传失败: {e}")
-                
-        render_images = find_render_images(folder_path)
-        uploaded_images = []
-        if settings.ENABLE_LLM_GRADING:
-            for img_path in render_images:
-                try:
-                    display_name = os.path.basename(img_path)
-                    up_img = self.llm.upload_file(img_path, display_name=display_name)
-                    uploaded_images.append(up_img)
-                    logger.info(f"  [图片上传] 成功上传效果图: {display_name}")
-                except Exception as e:
-                    logger.warning(f"  [警告] 图片 {img_path} 上传失败: {e}")
-        
-        try:
-            if settings.GRADING_MODE == "individual":
-                prompt = prompts.COMPREHENSIVE_3D_INDIVIDUAL_PROMPT.format(
-                    target_name=target_name,
-                    document_content=document_content
-                )
-            else:
-                # Group
-                known_names = extract_names_from_string(target_name)
-                prompt = prompts.COMPREHENSIVE_3D_GROUP_PROMPT.format(
-                    target_name=target_name,
-                    known_names=known_names,
-                    document_content=document_content
-                )
-                
-            schema = {
-                "type": "object",
-                "properties": {
-                    "group_info": {
-                        "type": "object",
-                        "properties": {
-                            "scores": {
-                                "type": "object",
-                                "properties": {
-                                    "theme_culture": {"type": "integer"},
-                                    "modeling_topology": {"type": "integer"},
-                                    "materials_lighting": {"type": "integer"},
-                                    "innovation_performance": {"type": "integer"},
-                                    "engineering_document": {"type": "integer"}
-                                }
-                            },
-                            "workload_comment": {"type": "string"},
-                            "comments": {"type": "string"}
-                        }
-                    },
-                    "individuals": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "student_id": {"type": "string"},
-                                "student_name": {"type": "string"},
-                                "task_description": {"type": "string"},
-                                "individual_score": {"type": "integer"},
-                                "individual_comment": {"type": "string"}
-                            }
-                        }
-                    }
-                }
-            }
 
-            files = []
-            if uploaded_video:
-                files.append(uploaded_video)
-            files.extend(uploaded_images)
-            result = self.llm.generate_structured(prompt, schema=schema, files=files)
-            
-            # Post process format into consistent JSON format for data loader
-            class_name = os.path.basename(os.path.dirname(folder_path))
-            
-            group_info = result.setdefault("group_info", {})
-            group_info["group_name"] = target_name
-            scores = group_info.get("scores", {})
-            group_info["total_group_score"] = sum(scores.values()) if scores else 0
-            group_info["folder_path"] = folder_path
-            
-            return result
-                
-        finally:
-            if uploaded_video:
-                self.llm.delete_file(uploaded_video)
-            for img in uploaded_images:
-                try:
-                    self.llm.delete_file(img)
-                except Exception:
-                    pass
+def run_batch(
+    track: str = "all",
+    work_id: Optional[str] = None,
+    regrade: bool = False,
+    skip_fbx: bool = False,
+):
+    logger.info("=" * 60)
+    logger.info(f"3D 评分系统 [{settings.RUBRIC.name}]")
+    logger.info(f"数据库: {settings.DB_PATH}")
+    logger.info("=" * 60)
 
-def run_batch():
-    logger.info("=" * 60)
-    logger.info(f"3D 评分系统 - {settings.COURSE_TYPE.upper()} - {settings.GRADING_MODE.upper()}")
-    logger.info("=" * 60)
-    
     if not settings.ENABLE_LLM_GRADING:
-        logger.info("大模型评分已禁用。")
+        logger.info("大模型评分已禁用 (enable_llm_grading=false)。")
         return
-        
-    targets = collect_targets_from_disk()
-    logger.info(f"找到 {len(targets)} 个待评分目标。")
-    
-    results = []
-    if JSON_DATA_PATH.exists():
-        try:
-            with open(JSON_DATA_PATH, 'r', encoding='utf-8') as f:
-                results = json.load(f)
-        except Exception as e:
-            logger.error(f"Error loading existing results: {e}")
-            
-    # Processed names
-    processed_names = set()
-    for item in results:
-        name = item.get("group_info", {}).get("group_name")
-        if name:
-            processed_names.add(name)
 
-    targets_to_process = [t for t in targets if t["folder_name"] not in processed_names]
-    logger.info(f"需要处理: {len(targets_to_process)}")
-    
-    evaluator = Evaluator()
-    
-    try:
-        for target in targets_to_process:
-            logger.info(f"\nProcessing: {target['folder_name']}")
-            try:
-                result = evaluator.grade_target(target)
-                results.append(result)
-                
-                # Atomic save
-                JSON_DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
-                temp_file = JSON_DATA_PATH.with_name(JSON_DATA_PATH.name + '.tmp')
-                with open(temp_file, 'w', encoding='utf-8') as f:
-                    json.dump(results, f, ensure_ascii=False, indent=2)
-                os.replace(temp_file, JSON_DATA_PATH)
-                
-            except Exception as e:
-                logger.error(f"Error processing {target['folder_name']}: {e}")
-                traceback.print_exc()
-                
-            # 基础延时，避免触发限流
-            if settings.API_DELAY_SECONDS > 0:
-                import time
-                logger.info(f"  [延时] 休息 {settings.API_DELAY_SECONDS} 秒，以满足 API 限流要求...")
-                time.sleep(settings.API_DELAY_SECONDS)
-    except BaseException as outer_e:
-        logger.error(f"\n[FATAL ERROR] 评分程序遭遇严重异常/中断，即将退出: {outer_e}")
-        traceback.print_exc()
-        raise
+    tracks = ["individual", "group"] if track == "all" else [track]
+    synced = sync_disk_to_db(tracks=tracks)
+    logger.info(f"已同步磁盘作品入库: {synced} 个")
+
+    storage = get_storage()
+    if work_id:
+        target = storage.get_work(work_id)
+        if not target:
+            raise ValueError(f"数据库中未找到 work_id={work_id}")
+        todo = [target]
+    else:
+        all_works = []
+        for t in tracks:
+            all_works.extend(storage.list_works(track=t))
+        todo = all_works if regrade else [w for w in all_works if not w["graded"]]
+
+    logger.info(f"本次待评分数量: {len(todo)}")
+    if not todo:
+        return
+
+    evaluator = DualTrackEvaluator(skip_fbx=skip_fbx)
+    for idx, work in enumerate(todo, 1):
+        logger.info(f"\n[{idx}/{len(todo)}] Processing: {work['work_id']}")
+        try:
+            evaluator.grade_work(work, clear_teacher_override=bool(work_id or regrade))
+        except Exception as e:
+            logger.error(f"评分失败 {work['work_id']}: {e}")
+            traceback.print_exc()
+
+        if idx < len(todo) and settings.API_DELAY_SECONDS > 0:
+            logger.info(f"  [延时] 等待 {settings.API_DELAY_SECONDS} 秒...")
+            time.sleep(settings.API_DELAY_SECONDS)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="双轨制 3D 作品批量评分程序")
+    parser.add_argument("--track", choices=["all", "individual", "group"], default="all", help="评分轨道")
+    parser.add_argument("--work-id", default=None, help="仅对指定 work_id 执行重评")
+    parser.add_argument("--regrade", action="store_true", help="忽略已有进度强制重评")
+    parser.add_argument("--skip-fbx", action="store_true", help="跳过 FBX Blender 几何体检")
+    args = parser.parse_args()
+
+    run_batch(track=args.track, work_id=args.work_id, regrade=args.regrade, skip_fbx=args.skip_fbx)
+
 
 if __name__ == "__main__":
-    run_batch()
+    main()
