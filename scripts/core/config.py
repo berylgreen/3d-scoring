@@ -99,6 +99,10 @@ class Settings:
             "BLENDER_EXE",
             r"C:\Program Files\Blender Foundation\Blender 5.3\blender.exe"
         ))
+        self.MAXBATCH_EXE = str(get_cfg(
+            "MAXBATCH_EXE",
+            r"D:\Program Files\Autodesk\3ds Max 2022\3dsmaxbatch.exe"
+        ))
 
         enable_llm_val = get_cfg("ENABLE_LLM_GRADING", True)
         if isinstance(enable_llm_val, str):

@@ -11,6 +11,10 @@ data_dir: "Z:\\学生文件\\考试学生答卷\\2026-2027上\\三维建模技�
 # Blender 可执行文件路径（用于 .fbx 几何体检与现场考察白模/线框自动渲染）
 blender_exe: "C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe"
 
+# 3ds Max 可执行路径（推荐直接用 3dsmax.exe，避免 3dsmaxbatch 触发单机许可启动错误）
+# 仅当检测原 FBX 三角面 > 50% 且 .max 含 TurboSmooth 时自动替换为 OpenSubdiv 重导四边面 FBX
+maxbatch_exe: "D:\\Program Files\\Autodesk\\3ds Max 2022\\3dsmax.exe"
+
 # 评分行为配置
 enable_llm_grading: true
 api_delay_seconds: 5

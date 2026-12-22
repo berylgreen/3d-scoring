@@ -20,23 +20,17 @@ from core.config import settings
 from core.data_loader import sync_disk_to_db
 from core.logger import logger
 from core.storage import get_storage
+from tools.max_reexport_fbx import check_and_reexport_single_max, find_max_file_in_dir
 
 WORKER_SCRIPT = SCRIPT_DIR / "_blender_onsite_worker.py"
 MARKER = "__ONSITE_RENDER_JSON__:"
 
 
-def render_and_inspect_onsite(onsite_meta: Dict[str, Any], timeout_sec: int = 120) -> Dict[str, Any]:
-    """调用 Blender 5.3 为单个学生的现场考察作品生成白模/线框多视角图并返回几何+演进指标"""
+def _run_blender_onsite(final_fbx: str, draft_fbx: str, renders_dir: str, timeout_sec: int = 120) -> Dict[str, Any]:
+    """底层调用 Blender 5.3 执行单次现场考察出图与几何体检"""
     blender_exe = settings.BLENDER_EXE
     if not blender_exe or not os.path.exists(blender_exe):
         return {"status": "skipped", "error": f"未找到 Blender: {blender_exe}"}
-
-    final_fbx = onsite_meta.get("final_fbx", "")
-    draft_fbx = onsite_meta.get("draft_fbx", "")
-    renders_dir = onsite_meta.get("renders_dir", "")
-
-    if not final_fbx or not os.path.exists(final_fbx):
-        return {"status": "missing", "poly_count": 0, "error": "未找到终稿 .fbx 文件（仅交了 .max 或命名缺失）"}
 
     cmd = [
         blender_exe,
@@ -66,6 +60,81 @@ def render_and_inspect_onsite(onsite_meta: Dict[str, Any], timeout_sec: int = 12
         return {"status": "timeout", "error": f"现场考察渲染超时 ({timeout_sec}s)"}
     except Exception as e:
         return {"status": "error", "error": str(e)}
+
+
+def render_and_inspect_onsite(onsite_meta: Dict[str, Any], timeout_sec: int = 120) -> Dict[str, Any]:
+    """
+    调用 Blender 5.3 为单个学生的现场考察作品生成白模/线框多视角图并返回几何+演进指标。
+    智能按需处理 TurboSmooth：
+    - 若学生 FBX 三角面 <= 50%：直接使用学生原 FBX，不启动 3ds Max；
+    - 若学生 FBX 缺失，或三角面 > 50%：检查对应 .max 是否含 TurboSmooth；
+      未含 TurboSmooth 则不重复导出（沿用学生原 FBX）；
+      含 TurboSmooth 则原地替换为 OpenSubdiv 重导四边面 FBX 后再渲染体检。
+    """
+    final_fbx = onsite_meta.get("final_fbx", "")
+    draft_fbx = onsite_meta.get("draft_fbx", "")
+    renders_dir = onsite_meta.get("renders_dir", "")
+
+    final_dir = os.path.dirname(final_fbx) if final_fbx else (
+        str(Path(renders_dir).parent / "final") if renders_dir else ""
+    )
+    max_file = find_max_file_in_dir(final_dir)
+
+    # 优先使用已通过 3ds Max GUI 脚本（max_gui_batch_opensubdiv.py）生成的 *_opensubdiv.fbx
+    turbosmooth_replaced = False
+    if final_dir and os.path.isdir(final_dir):
+        osd_candidates = [
+            os.path.join(final_dir, fn)
+            for fn in os.listdir(final_dir)
+            if fn.lower().endswith("_opensubdiv.fbx")
+        ]
+        if osd_candidates:
+            osd_candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+            final_fbx = osd_candidates[0]
+            turbosmooth_replaced = True
+            logger.info(f"  [OpenSubdiv缓存] 命中已转换四边面 FBX: {os.path.basename(final_fbx)}")
+
+    # 情况 1：学生缺少终稿 FBX，但提交了 .max -> 尝试由 3ds Max 自动补导出（需启用 maxbatch_exe）
+    if (not final_fbx or not os.path.exists(final_fbx)) and max_file and settings.MAXBATCH_EXE:
+        logger.info(f"  [Max补导出] 缺失终稿 FBX，尝试从 {os.path.basename(max_file)} 自动导出...")
+        reexp = check_and_reexport_single_max(max_file=max_file, existing_fbx="")
+        if reexp.get("status") in ("reexported", "cached_reexport") and reexp.get("out_fbx"):
+            final_fbx = reexp["out_fbx"]
+
+    if not final_fbx or not os.path.exists(final_fbx):
+        return {"status": "missing", "poly_count": 0, "error": "未找到终稿 .fbx 文件（仅交了 .max 或命名缺失）"}
+
+    metrics = _run_blender_onsite(final_fbx, draft_fbx, renders_dir, timeout_sec=timeout_sec)
+    if metrics.get("status") == "ok" and turbosmooth_replaced:
+        metrics["turbosmooth_replaced"] = True
+
+    # 情况 2：学生原 FBX 存在，但三角面 > 50% -> 若配置了 maxbatch_exe，则自动检测 .max 是否使用 TurboSmooth
+    if (
+        metrics.get("status") == "ok"
+        and metrics.get("tri_ratio", 0) > 50.0
+        and max_file
+        and settings.MAXBATCH_EXE
+        and not final_fbx.lower().endswith("_opensubdiv.fbx")
+    ):
+        orig_tri = metrics.get("tri_ratio", 0)
+        logger.info(f"  [TurboSmooth检测] 原 FBX 三角面 {orig_tri}% > 50%，检测 {os.path.basename(max_file)} ...")
+        reexp = check_and_reexport_single_max(max_file=max_file, existing_fbx=final_fbx)
+        st = reexp.get("status")
+        if st == "skipped_no_turbosmooth":
+            logger.info("  [TurboSmooth检测] 未使用 TurboSmooth，保持学生原 FBX，无需重复导出。")
+        elif st in ("reexported", "cached_reexport") and reexp.get("out_fbx") and os.path.exists(reexp["out_fbx"]):
+            logger.info(
+                f"  [TurboSmooth替换] 已将 {reexp.get('turbo_count', '?')} 处 TurboSmooth 替换为 OpenSubdiv，"
+                f"重新执行 Blender 体检与出图..."
+            )
+            new_metrics = _run_blender_onsite(reexp["out_fbx"], draft_fbx, renders_dir, timeout_sec=timeout_sec)
+            if new_metrics.get("status") == "ok":
+                new_metrics["turbosmooth_replaced"] = True
+                new_metrics["turbosmooth_count"] = reexp.get("turbo_count", 0)
+                new_metrics["original_tri_ratio"] = orig_tri
+                metrics = new_metrics
+
+    return metrics
 
 
 def format_onsite_metrics_for_prompt(metrics: Optional[Dict[str, Any]], onsite_meta: Optional[Dict[str, Any]]) -> str:
@@ -99,6 +168,12 @@ def format_onsite_metrics_for_prompt(metrics: Optional[Dict[str, Any]], onsite_m
     if hidden_planes:
         lines.append(
             f"- 场景清理提示: ⚠️ 检测到疑似残留参考图底板 ({', '.join(hidden_planes)})，系统渲染白模时已自动隐藏以免遮挡主体。"
+        )
+
+    if metrics.get("turbosmooth_replaced"):
+        lines.append(
+            f"- 拓扑预处理说明: 检测到原 .max 使用了 TurboSmooth（{metrics.get('turbosmooth_count', 0)} 处）导致原 FBX 被三角化（原三角面 {metrics.get('original_tri_ratio', 0)}%），"
+            f"系统已无损替换为 OpenSubdiv 重新导出，上方为还原后的真实四边面拓扑数据。"
         )
 
     if metrics.get("draft_status") == "ok":
