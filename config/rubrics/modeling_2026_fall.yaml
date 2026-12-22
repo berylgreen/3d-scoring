@@ -1,0 +1,107 @@
+# 2026-2027学年第一学期 《三维建模技术》双轨制评分配置
+id: "modeling_2026_fall"
+name: "三维建模技术 (2026-2027上 · 个人独立 + 小组整合附加分)"
+scoring_architecture: "dual_track"  # dual_track | legacy_single
+course_type: "modeling"
+supports_video: false
+supports_fbx_inspect: true
+
+# 目录约定
+directories:
+  individual: "个人作品"
+  group: "小组作品"
+
+# 计分策略配置
+formula:
+  # 最终成绩 = min(cap_total_score, round(个人作品分 + 小组整合分 * bonus_weight * 个人协同系数))
+  bonus_weight: 0.10          # 小组100分折算系数（0.10 = 最高加10分；可改为0.15等）
+  cap_total_score: 100        # 期末总分封顶值（设为 null 或 0 表示不封顶）
+  default_member_factor: 1.0  # 组内默认协同系数（1.0表示共享完整小组附加分，教师可按分工微调）
+
+# 轨道一：个人独立作品（全体必交，满分100分）
+individual:
+  prompt_key: "MODELING_2026_INDIVIDUAL"
+  dimensions:
+    - key: "scene_complexity"
+      label: "场景复杂度"
+      max: 10
+      desc: "场景体量及结构复杂程度高，构件层次丰富，具有较高技术挑战性"
+    - key: "structure_accuracy"
+      label: "结构还原"
+      max: 10
+      desc: "模型形态与实地参考物精准对应，空间比例符合1:1真实尺度，主体结构准确"
+    - key: "detail_completeness"
+      label: "细节完善度"
+      max: 10
+      desc: "细部构件及配景丰富完整，边角倒角、接缝衔接自然，局部细节刻画到位"
+    - key: "topology"
+      label: "拓扑布线"
+      max: 10
+      desc: "网格布线流畅规范，四边面为主，无重面、破面、非流形边等拓扑错误"
+    - key: "uv_mapping"
+      label: "纹理映射"
+      max: 10
+      desc: "UV排布平整紧凑，空间利用率高，棋盘格无异常拉伸、错位或破损接缝"
+    - key: "materials_textures"
+      label: "材质贴图"
+      max: 10
+      desc: "PBR各通道贴图精细逼真，物理质感参数准确，旧化磨损效果自然"
+    - key: "lighting"
+      label: "灯光设置"
+      max: 10
+      desc: "布光层次分明，明暗过渡自然，阴影高光合理，氛围契合历史场景"
+    - key: "rendering_composition"
+      label: "渲染构图"
+      max: 10
+      desc: "最终渲染成图构图严谨，镜头视角考究，画面清晰纯净无明显噪点"
+    - key: "documentation"
+      label: "文档规范"
+      max: 10
+      desc: "工程目录命名规范，贴图路径完整，论述文档图文详实，AI使用声明清晰"
+    - key: "overall_visual"
+      label: "整体视觉效果"
+      max: 10
+      desc: "画面整体和谐统一，历史写实氛围浓郁，具备较强的艺术表现力与视觉感染力"
+  # 效果图槽位定义（0~7 共8张固定语义槽位）
+  image_slots:
+    fixed_count: 8
+    dynamic_extra: false
+    labels:
+      - "0_主参考图"
+      - "1_最终渲染"
+      - "2_线框检查"
+      - "3_UV展开"
+      - "4_全景特写1"
+      - "5_全景特写2"
+      - "6_全景特写3"
+      - "7_全景特写4"
+  doc_penalty_key: "documentation"
+  doc_penalty_cap: 5
+
+# 轨道二：小组整合作品（自愿组队2~4人，100分制评审，折算为附加分）
+group:
+  prompt_key: "MODELING_2026_GROUP_BONUS"
+  dimensions:
+    - key: "space_integration"
+      label: "A. 空间拼合"
+      max: 35
+      desc: "各成员独立资产在物理空间上衔接自然，接口严丝合缝，无穿模或悬空"
+    - key: "style_consistency"
+      label: "B. 风格统一"
+      max: 35
+      desc: "各成员模型比例尺严格统一(1:1)，贴图精度及色彩风格协调，无割裂感"
+    - key: "panorama_rendering"
+      label: "C. 全景渲染"
+      max: 30
+      desc: "整合后的复合历史场景布光统一，氛围浓郁，全景镜头具备历史叙事感"
+  # 小组效果图：0_主参考图, 1_最终渲染, 2+_全景特写（至少4槽，支持超出动态追加）
+  image_slots:
+    fixed_count: 4
+    dynamic_extra: true
+    labels:
+      - "0_主参考图"
+      - "1_最终渲染"
+      - "2_全景特写1"
+      - "3_全景特写2"
+  doc_penalty_key: "panorama_rendering"
+  doc_penalty_cap: 15

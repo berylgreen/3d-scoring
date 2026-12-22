@@ -1,0 +1,45 @@
+# 历史课程兼容配置（单轨制：作品分*0.8 + 个人工作量分20）
+id: "legacy_3d_comprehensive"
+name: "三维课程设计 (传统单轨模式)"
+scoring_architecture: "legacy_single"
+course_type: "3d_comprehensive"
+supports_video: true
+supports_fbx_inspect: false
+
+directories:
+  individual: "作品"
+  group: "作品"
+
+formula:
+  group_weight: 0.8
+  individual_max: 20
+  cap_total_score: 100
+
+group:
+  prompt_key: "COMPREHENSIVE_3D_GROUP_PROMPT"
+  dimensions:
+    - key: "theme_culture"
+      label: "主题契合与创新创意"
+      max: 20
+    - key: "modeling_topology"
+      label: "三维建模与拓扑结构"
+      max: 20
+    - key: "materials_lighting"
+      label: "材质纹理与灯光渲染"
+      max: 20
+    - key: "innovation_performance"
+      label: "后期制作与视觉表现"
+      max: 20
+    - key: "engineering_document"
+      label: "工程规范与论述文档"
+      max: 20
+  image_slots:
+    fixed_count: 4
+    dynamic_extra: false
+    labels:
+      - "主参考图"
+      - "最终渲染"
+      - "线框检查"
+      - "UV展开"
+  doc_penalty_key: "engineering_document"
+  doc_penalty_cap: 10

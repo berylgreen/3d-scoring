@@ -1,0 +1,160 @@
+# -*- coding: utf-8 -*-
+"""
+Rubric 配置加载与分数校验模块 (Single Source of Truth)
+统一向批处理评分、Web 前端、Excel 导出提供维度定义、图片槽位和计分公式。
+"""
+
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+import yaml
+
+
+def _round_half_up(value: float, ndigits: int = 0) -> float:
+    """传统四舍五入，与 Excel ROUND() 行为保持 100% 一致，规避 Python 银行家舍入差异"""
+    d = Decimal(str(value))
+    q = Decimal("1") if ndigits == 0 else Decimal("1." + "0" * ndigits)
+    return float(d.quantize(q, rounding=ROUND_HALF_UP))
+
+
+class RubricConfig:
+    """封装单个课程的 Rubric 配置"""
+
+    def __init__(self, data: Dict[str, Any]):
+        self.raw = data
+        self.id: str = data.get("id", "modeling_2026_fall")
+        self.name: str = data.get("name", self.id)
+        self.scoring_architecture: str = data.get("scoring_architecture", "dual_track")
+        self.course_type: str = data.get("course_type", "modeling")
+        self.supports_video: bool = bool(data.get("supports_video", False))
+        self.supports_fbx_inspect: bool = bool(data.get("supports_fbx_inspect", True))
+        self.directories: Dict[str, str] = data.get("directories", {"individual": "个人作品", "group": "小组作品"})
+        self.formula: Dict[str, Any] = data.get("formula", {})
+
+    @property
+    def is_dual_track(self) -> bool:
+        return self.scoring_architecture == "dual_track"
+
+    @property
+    def bonus_weight(self) -> float:
+        return float(self.formula.get("bonus_weight", 0.10))
+
+    @property
+    def cap_total_score(self) -> Optional[float]:
+        cap = self.formula.get("cap_total_score", 100)
+        if cap is None or cap == 0:
+            return None
+        return float(cap)
+
+    @property
+    def default_member_factor(self) -> float:
+        return float(self.formula.get("default_member_factor", 1.0))
+
+    def get_track(self, track: str) -> Dict[str, Any]:
+        """获取指定轨道配置 ('individual' | 'group')"""
+        track_cfg = self.raw.get(track)
+        if track_cfg is None:
+            # 兼容只有单轨定义的旧配置
+            return self.raw.get("group") or self.raw.get("individual") or {}
+        return track_cfg
+
+    def get_dimensions(self, track: str) -> List[Dict[str, Any]]:
+        return self.get_track(track).get("dimensions", [])
+
+    def get_image_slots(self, track: str) -> Dict[str, Any]:
+        return self.get_track(track).get("image_slots", {
+            "fixed_count": 4,
+            "dynamic_extra": False,
+            "labels": ["0_主参考图", "1_最终渲染", "2_线框检查", "3_UV展开"],
+        })
+
+    def get_doc_penalty(self, track: str) -> tuple[str, int]:
+        t = self.get_track(track)
+        return t.get("doc_penalty_key", "documentation"), int(t.get("doc_penalty_cap", 5))
+
+    def build_json_schema_for_scores(self, track: str) -> Dict[str, Any]:
+        """根据配置动态构建 LLM 结构化输出所需的 scores JSON Schema"""
+        dims = self.get_dimensions(track)
+        props = {}
+        required = []
+        for d in dims:
+            props[d["key"]] = {"type": "integer"}
+            required.append(d["key"])
+        return {
+            "type": "object",
+            "properties": props,
+            "required": required,
+        }
+
+    def validate_and_clamp_scores(self, track: str, raw_scores: Optional[Dict[str, Any]]) -> Dict[str, int]:
+        """强类型与边界裁剪，防止 LLM 输出超界分、负数或缺失维度"""
+        dims = self.get_dimensions(track)
+        raw_scores = raw_scores if isinstance(raw_scores, dict) else {}
+        cleaned: Dict[str, int] = {}
+        for d in dims:
+            key = d["key"]
+            max_val = int(d.get("max", 10))
+            val = raw_scores.get(key, 0)
+            try:
+                num = int(round(float(val)))
+            except (TypeError, ValueError):
+                num = 0
+            cleaned[key] = max(0, min(max_val, num))
+        return cleaned
+
+    def compute_final_dual_score(self, individual_score: float, group_score: float, member_factor: float = 1.0, bonus_override: Optional[float] = None) -> Dict[str, float]:
+        """
+        计算双轨制最终成绩：
+        - 若 bonus_override 不为 None，直接使用教师覆盖的附加分；
+        - 否则 bonus = round(group_score * bonus_weight * member_factor, 2)
+        - final = round(individual_score + bonus) 并按 cap_total_score 封顶
+        """
+        if bonus_override is not None:
+            bonus = float(bonus_override)
+        else:
+            bonus = _round_half_up(float(group_score) * self.bonus_weight * float(member_factor), 2)
+        raw_total = float(individual_score) + bonus
+        rounded_total = _round_half_up(raw_total, 0)
+        if self.cap_total_score is not None:
+            final_score = min(self.cap_total_score, rounded_total)
+        else:
+            final_score = rounded_total
+        return {
+            "bonus_score": _round_half_up(bonus, 2),
+            "raw_total": _round_half_up(raw_total, 2),
+            "final_score": int(final_score),
+        }
+
+    def to_frontend_dict(self) -> Dict[str, Any]:
+        """导出给 Web 前端的精简配置字典"""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "scoring_architecture": self.scoring_architecture,
+            "course_type": self.course_type,
+            "supports_video": self.supports_video,
+            "supports_fbx_inspect": self.supports_fbx_inspect,
+            "formula": {
+                "bonus_weight": self.bonus_weight,
+                "cap_total_score": self.cap_total_score,
+                "default_member_factor": self.default_member_factor,
+            },
+            "individual": {
+                "dimensions": self.get_dimensions("individual"),
+                "image_slots": self.get_image_slots("individual"),
+            },
+            "group": {
+                "dimensions": self.get_dimensions("group"),
+                "image_slots": self.get_image_slots("group"),
+            },
+        }
+
+
+def load_rubric(project_root: Path, profile_name: str) -> RubricConfig:
+    """从 config/rubrics/<profile_name>.yaml 加载配置"""
+    rubric_path = project_root / "config" / "rubrics" / f"{profile_name}.yaml"
+    if not rubric_path.exists():
+        raise FileNotFoundError(f"找不到 Rubric 配置文件: {rubric_path}")
+    with open(rubric_path, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    return RubricConfig(data)
