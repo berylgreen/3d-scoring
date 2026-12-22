@@ -6,7 +6,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>作品详情评审</title>
     <link rel="stylesheet" href="/static/style.css">
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+        }
+    }
+    </script>
     <style>
+        .fbx-viewer-box { position: relative; width: 100%; height: 480px; background: #161b22; border: 1px solid var(--border-color); border-radius: 10px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+        .fbx-viewer-toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+        .fbx-viewer-overlay { position: absolute; bottom: 10px; left: 12px; font-size: 0.78rem; color: #8b949e; pointer-events: none; background: rgba(0,0,0,0.45); padding: 4px 8px; border-radius: 4px; }
         .fbx-card { background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px; margin: 14px 0; font-size: 0.88rem; }
         .fbx-card h4 { margin: 0 0 8px 0; display: flex; justify-content: space-between; align-items: center; }
         .fbx-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
@@ -105,6 +116,16 @@
             <div id="effectImagesSection" class="section effect-images-section">
                 <h2 id="effectImagesTitle">作品效果图</h2>
                 <div id="effectImagesGrid" class="effect-images-grid"></div>
+            </div>
+
+            <!-- 3D FBX 交互白模预览区（按需懒加载，不阻塞翻页） -->
+            <div id="fbx3dSection" class="section hidden">
+                <h2>🧊 3D FBX 在线白模预览（按需加载）</h2>
+                <div class="fbx-viewer-toolbar" id="fbx3dToolbar"></div>
+                <div id="fbx3dContainer" class="fbx-viewer-box hidden">
+                    <div id="fbx3dStatus" style="color:var(--text-secondary);">点击上方按钮加载 3D 模型</div>
+                    <div class="fbx-viewer-overlay">左键旋转 | 右键平移 | 滚轮缩放</div>
+                </div>
             </div>
 
             <!-- 视频（仅当 Rubric 支持视频时显示） -->
@@ -363,9 +384,38 @@
             // 文档 HTML（后端已完成转义）
             document.getElementById('docContent').innerHTML = payload.document_html || '';
 
+            // 渲染 3D FBX 预览按钮（按需懒加载，默认不自动拉取模型）
+            renderFbx3dToolbar(payload.media.fbx_files || []);
+
             document.querySelectorAll('.score-input, .m-factor, .m-override').forEach(inp => {
                 inp.addEventListener('input', recalcLiveScores);
             });
+        }
+
+        function renderFbx3dToolbar(fbxFiles) {
+            const sec = document.getElementById('fbx3dSection');
+            const bar = document.getElementById('fbx3dToolbar');
+            if (!fbxFiles.length) {
+                sec.classList.add('hidden');
+                return;
+            }
+            sec.classList.remove('hidden');
+            bar.innerHTML = fbxFiles.map(f => {
+                const warn = f.size_mb >= 25 ? ' ⚠️较大' : '';
+                return `<button class="btn btn-primary btn-sm load-fbx-btn" data-url="${esc(f.url)}" data-size="${f.size_mb}">▶ 加载${esc(f.label)} (${f.size_mb} MB${warn})</button>`;
+            }).join('') + `
+                <button class="btn btn-secondary btn-sm hidden" id="fbxWireToggleBtn">🕸 切换线框</button>
+                <button class="btn btn-secondary btn-sm hidden" id="fbxResetCamBtn">🎯 复位视角</button>
+                <button class="btn btn-secondary btn-sm hidden" id="fbxDisposeBtn">✖ 关闭释放显存</button>
+            `;
+            bar.querySelectorAll('.load-fbx-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    if (window.loadFbx3dModel) window.loadFbx3dModel(btn.dataset.url);
+                });
+            });
+            document.getElementById('fbxWireToggleBtn').addEventListener('click', () => window.toggleFbxWireframe && window.toggleFbxWireframe());
+            document.getElementById('fbxResetCamBtn').addEventListener('click', () => window.resetFbxCamera && window.resetFbxCamera());
+            document.getElementById('fbxDisposeBtn').addEventListener('click', () => window.disposeFbxViewer && window.disposeFbxViewer());
         }
 
         function recalcLiveScores() {
@@ -543,6 +593,178 @@
 
         loadDetail();
         loadWorkList();
+    </script>
+
+    <!-- Three.js FBX 3D 交互预览器（按需动态加载 + 完整 GPU 显存释放） -->
+    <script type="module">
+        let THREE = null, OrbitControls = null, FBXLoader = null;
+        let renderer = null, scene = null, camera = null, controls = null;
+        let currentRoot = null, animFrameId = null, resizeObserver = null;
+        let wireMode = false;
+        let defaultCamPos = null, defaultTarget = null;
+        let clayMat = null, wireMat = null;
+
+        function disposeViewer() {
+            if (animFrameId) { cancelAnimationFrame(animFrameId); animFrameId = null; }
+            if (resizeObserver) { resizeObserver.disconnect(); resizeObserver = null; }
+            if (currentRoot && scene) {
+                scene.remove(currentRoot);
+                currentRoot.traverse(obj => {
+                    if (obj.isMesh && obj.geometry) obj.geometry.dispose();
+                });
+                currentRoot = null;
+            }
+            if (clayMat) { clayMat.dispose(); clayMat = null; }
+            if (wireMat) { wireMat.dispose(); wireMat = null; }
+            if (controls) { controls.dispose(); controls = null; }
+            if (renderer) {
+                renderer.dispose();
+                if (renderer.domElement && renderer.domElement.parentNode) {
+                    renderer.domElement.parentNode.removeChild(renderer.domElement);
+                }
+                renderer = null;
+            }
+            scene = null; camera = null; wireMode = false;
+            document.getElementById('fbx3dContainer').classList.add('hidden');
+            document.getElementById('fbxWireToggleBtn')?.classList.add('hidden');
+            document.getElementById('fbxResetCamBtn')?.classList.add('hidden');
+            document.getElementById('fbxDisposeBtn')?.classList.add('hidden');
+        }
+
+        async function loadModel(url) {
+            const container = document.getElementById('fbx3dContainer');
+            const statusEl = document.getElementById('fbx3dStatus');
+            disposeViewer();
+            container.classList.remove('hidden');
+            statusEl.style.display = 'block';
+            statusEl.innerText = '正在加载 3D 引擎与 FBX 模型...';
+
+            try {
+                if (!THREE) {
+                    THREE = await import('three');
+                    ({ OrbitControls } = await import('three/addons/controls/OrbitControls.js'));
+                    ({ FBXLoader } = await import('three/addons/loaders/FBXLoader.js'));
+                }
+
+                const w = container.clientWidth || 800;
+                const h = container.clientHeight || 480;
+                scene = new THREE.Scene();
+                scene.background = new THREE.Color(0x161b22);
+
+                camera = new THREE.PerspectiveCamera(45, w / h, 0.1, 100000);
+                renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+                renderer.setSize(w, h);
+                renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+                container.appendChild(renderer.domElement);
+
+                controls = new OrbitControls(camera, renderer.domElement);
+                controls.enableDamping = true;
+                controls.dampingFactor = 0.08;
+
+                // 三点白模柔和布光
+                scene.add(new THREE.HemisphereLight(0xffffff, 0x3b4252, 1.1));
+                const keyLight = new THREE.DirectionalLight(0xffffff, 1.2);
+                keyLight.position.set(1, 2, 1.5);
+                scene.add(keyLight);
+                const fillLight = new THREE.DirectionalLight(0xc8d6e5, 0.5);
+                fillLight.position.set(-1.5, 0.8, -1);
+                scene.add(fillLight);
+
+                clayMat = new THREE.MeshStandardMaterial({ color: 0xc8cdd4, roughness: 0.65, metalness: 0.05, side: THREE.DoubleSide });
+                wireMat = new THREE.MeshBasicMaterial({ color: 0x58a6ff, wireframe: true });
+
+                const loader = new FBXLoader();
+                const obj = await new Promise((resolve, reject) => {
+                    loader.load(
+                        url,
+                        resolve,
+                        xhr => {
+                            if (xhr.total > 0) {
+                                statusEl.innerText = `正在下载 FBX: ${Math.round(xhr.loaded / xhr.total * 100)}%`;
+                            }
+                        },
+                        reject
+                    );
+                });
+
+                // 统一替换为轻量白模材质，规避缺失贴图报错与显存暴涨
+                obj.traverse(child => {
+                    if (child.isMesh) {
+                        if (Array.isArray(child.material)) child.material.forEach(m => m && m.dispose && m.dispose());
+                        else if (child.material && child.material.dispose) child.material.dispose();
+                        child.material = clayMat;
+                    }
+                });
+
+                currentRoot = obj;
+                scene.add(obj);
+
+                // 自动包围盒居中对焦
+                const box = new THREE.Box3().setFromObject(obj);
+                const center = box.getCenter(new THREE.Vector3());
+                const size = box.getSize(new THREE.Vector3());
+                const maxDim = Math.max(size.x, size.y, size.z, 1);
+                const dist = maxDim * 1.6;
+
+                camera.near = Math.max(0.01, maxDim * 0.002);
+                camera.far = Math.max(1000, maxDim * 30);
+                camera.updateProjectionMatrix();
+
+                defaultTarget = center.clone();
+                defaultCamPos = new THREE.Vector3(center.x + dist * 0.75, center.y + dist * 0.6, center.z + dist * 0.75);
+                camera.position.copy(defaultCamPos);
+                controls.target.copy(defaultTarget);
+                controls.update();
+
+                // 地面参考网格
+                const grid = new THREE.GridHelper(maxDim * 2.2, 20, 0x30363d, 0x21262d);
+                grid.position.set(center.x, box.min.y, center.z);
+                scene.add(grid);
+
+                statusEl.style.display = 'none';
+                document.getElementById('fbxWireToggleBtn')?.classList.remove('hidden');
+                document.getElementById('fbxResetCamBtn')?.classList.remove('hidden');
+                document.getElementById('fbxDisposeBtn')?.classList.remove('hidden');
+
+                resizeObserver = new ResizeObserver(() => {
+                    if (!renderer || !camera) return;
+                    const nw = container.clientWidth, nh = container.clientHeight;
+                    if (nw > 0 && nh > 0) {
+                        camera.aspect = nw / nh;
+                        camera.updateProjectionMatrix();
+                        renderer.setSize(nw, nh);
+                    }
+                });
+                resizeObserver.observe(container);
+
+                const animate = () => {
+                    animFrameId = requestAnimationFrame(animate);
+                    controls.update();
+                    renderer.render(scene, camera);
+                };
+                animate();
+            } catch (err) {
+                console.error(err);
+                statusEl.style.display = 'block';
+                statusEl.innerText = '3D 模型加载失败（请检查网络是否可访问 unpkg.com 或模型文件损坏）: ' + (err?.message || err);
+            }
+        }
+
+        window.loadFbx3dModel = loadModel;
+        window.disposeFbxViewer = disposeViewer;
+        window.toggleFbxWireframe = () => {
+            if (!currentRoot || !clayMat || !wireMat) return;
+            wireMode = !wireMode;
+            currentRoot.traverse(c => { if (c.isMesh) c.material = wireMode ? wireMat : clayMat; });
+        };
+        window.resetFbxCamera = () => {
+            if (camera && controls && defaultCamPos && defaultTarget) {
+                camera.position.copy(defaultCamPos);
+                controls.target.copy(defaultTarget);
+                controls.update();
+            }
+        };
+        window.addEventListener('beforeunload', disposeViewer);
     </script>
 </body>
 

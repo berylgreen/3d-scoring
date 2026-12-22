@@ -22,6 +22,7 @@ from core.data_loader import (
     extract_docx_content,
     find_docx_file,
     find_effect_images,
+    find_fbx_files,
     find_source_3d_files,
     find_thumbnail,
     find_video_file,
@@ -318,9 +319,41 @@ def api_work_detail(work_id):
         for slot in effect_slots
     ]
 
+    fbx_entries = []
+    if track == "onsite":
+        om = work.get("onsite_meta") or {}
+        if om.get("final_fbx") and os.path.exists(om["final_fbx"]):
+            fbx_entries.append({
+                "stage": "final",
+                "label": "终稿 FBX",
+                "name": os.path.basename(om["final_fbx"]),
+                "size_mb": round(os.path.getsize(om["final_fbx"]) / (1024 * 1024), 2),
+                "url": f"/api/fbx/{work_id}?stage=final",
+            })
+        if om.get("draft_fbx") and os.path.exists(om["draft_fbx"]):
+            fbx_entries.append({
+                "stage": "draft",
+                "label": "初稿 FBX",
+                "name": os.path.basename(om["draft_fbx"]),
+                "size_mb": round(os.path.getsize(om["draft_fbx"]) / (1024 * 1024), 2),
+                "url": f"/api/fbx/{work_id}?stage=draft",
+            })
+    else:
+        fbx_list = find_fbx_files(folder_path)
+        if fbx_list:
+            fp = fbx_list[0]
+            fbx_entries.append({
+                "stage": "final",
+                "label": "作品 FBX",
+                "name": os.path.basename(fp),
+                "size_mb": round(os.path.getsize(fp) / (1024 * 1024), 2),
+                "url": f"/api/fbx/{work_id}?stage=final",
+            })
+
     media = {
         "effect_images": effect_images_meta,
         "source_files": find_source_3d_files(folder_path),
+        "fbx_files": fbx_entries,
     }
     if settings.RUBRIC.supports_video:
         video_path = find_video_file(folder_path)
@@ -452,6 +485,27 @@ def api_image(work_id, slot_index):
         if slot["index"] == slot_index and slot["path"] and os.path.exists(slot["path"]):
             return send_file(slot["path"])
     abort(404)
+
+
+@app.route("/api/fbx/<path:work_id>")
+def api_fbx(work_id):
+    """按需提供学生 .fbx 文件供前端 Three.js 3D 交互白模预览"""
+    work = get_storage().get_work(work_id)
+    if not work:
+        abort(404)
+
+    stage = request.args.get("stage", "final")
+    fbx_path = ""
+    if work["track"] == "onsite":
+        om = work.get("onsite_meta") or {}
+        fbx_path = om.get("draft_fbx", "") if stage == "draft" else om.get("final_fbx", "")
+    else:
+        fbx_list = find_fbx_files(work["folder_path"])
+        fbx_path = fbx_list[0] if fbx_list else ""
+
+    if not fbx_path or not os.path.exists(fbx_path):
+        abort(404)
+    return send_file(fbx_path, mimetype="application/octet-stream", conditional=True)
 
 
 @app.route("/api/video/<path:work_id>")
