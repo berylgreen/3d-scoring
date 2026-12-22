@@ -44,9 +44,11 @@ class Settings:
         self.RUBRIC_PROFILE = str(get_cfg("RUBRIC_PROFILE", "modeling_2026_fall")).strip()
         self.RUBRIC: RubricConfig = load_rubric(self.PROJECT_ROOT, self.RUBRIC_PROFILE)
 
-        # 允许 config.yaml 直接覆盖 bonus_weight
+        # 允许 config.yaml 直接覆盖权重系数
         if "bonus_weight" in self.yaml_config and self.yaml_config["bonus_weight"] is not None:
             self.RUBRIC.formula["bonus_weight"] = float(self.yaml_config["bonus_weight"])
+        if "onsite_weight" in self.yaml_config and self.yaml_config["onsite_weight"] is not None:
+            self.RUBRIC.formula["onsite_weight"] = float(self.yaml_config["onsite_weight"])
 
         # 向后兼容属性
         self.COURSE_TYPE = self.RUBRIC.course_type
@@ -62,13 +64,15 @@ class Settings:
         else:
             self.DATA_DIR = (self.PROJECT_ROOT / data_dir_path).resolve()
 
-        # 双轨作品目录（来自 Rubric 配置，默认 个人作品 / 小组作品）
-        self.INDIVIDUAL_WORKS_DIR = self.DATA_DIR / self.RUBRIC.directories.get("individual", "个人作品")
-        self.GROUP_WORKS_DIR = self.DATA_DIR / self.RUBRIC.directories.get("group", "小组作品")
+        # 三轨作品目录（来自 Rubric 配置）
+        self.INDIVIDUAL_WORKS_DIR = self.DATA_DIR / self.RUBRIC.directories.get("individual", "期末作品/个人作品")
+        self.GROUP_WORKS_DIR = self.DATA_DIR / self.RUBRIC.directories.get("group", "期末作品/小组作品")
+        self.ONSITE_WORKS_DIR = self.DATA_DIR / self.RUBRIC.directories.get("onsite", "现场考察")
         # 兼容旧版单目录引用
         self.WORKS_ROOT_DIR = self.DATA_DIR / "作品"
 
         self.RESULT_DIR = self.DATA_DIR / "result"
+        self.ONSITE_CACHE_DIR = self.RESULT_DIR / "onsite_cache"
         self.LOG_FILE = self.RESULT_DIR / "grading.log"
         self.THUMBNAIL_CACHE_DIR = self.DATA_DIR / "thumbnail_cache"
         self.DB_PATH = self.RESULT_DIR / "scoring.db"
@@ -128,6 +132,7 @@ class Settings:
             self.DATA_DIR.resolve(),
             self.INDIVIDUAL_WORKS_DIR.resolve(),
             self.GROUP_WORKS_DIR.resolve(),
+            self.ONSITE_WORKS_DIR.resolve(),
             self.WORKS_ROOT_DIR.resolve(),
         ]
 

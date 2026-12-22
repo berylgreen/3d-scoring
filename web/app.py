@@ -26,6 +26,7 @@ from core.data_loader import (
 )
 from core.storage import get_storage
 from tools.inspect_fbx import inspect_work_folder
+from tools.render_onsite_fbx import render_and_inspect_onsite
 
 app = Flask(__name__)
 app.config["JSON_AS_ASCII"] = False
@@ -55,7 +56,7 @@ def _is_path_allowed(target_path: str) -> bool:
 @app.route("/")
 def index():
     track = request.args.get("track", "individual")
-    if track not in ("individual", "group"):
+    if track not in ("individual", "group", "onsite"):
         track = "individual"
     return render_template(
         "index.html",
@@ -72,6 +73,7 @@ def students():
         rubric_name=settings.RUBRIC.name,
         data_dir=str(settings.DATA_DIR),
         bonus_weight=settings.RUBRIC.bonus_weight,
+        onsite_weight=settings.RUBRIC.onsite_weight,
     )
 
 
@@ -109,7 +111,7 @@ def api_sync():
 @app.route("/api/works")
 def api_works():
     track = request.args.get("track", "individual")
-    if track not in ("individual", "group", "all"):
+    if track not in ("individual", "group", "onsite", "all"):
         track = "individual"
 
     storage = get_storage()
@@ -136,6 +138,8 @@ def api_students():
         "final_asc": (lambda x: x["final_score"], False),
         "ind_desc": (lambda x: x["individual_score"], True),
         "ind_asc": (lambda x: x["individual_score"], False),
+        "onsite_desc": (lambda x: x["onsite_score"], True),
+        "onsite_asc": (lambda x: x["onsite_score"], False),
         "group_desc": (lambda x: x["group_score"], True),
         "group_asc": (lambda x: x["group_score"], False),
         "bonus_desc": (lambda x: x["bonus_score"], True),
@@ -152,6 +156,7 @@ def api_students():
         "success": True,
         "students": students_list,
         "total": len(students_list),
+        "onsite_weight": settings.RUBRIC.onsite_weight,
         "bonus_weight": settings.RUBRIC.bonus_weight,
         "cap_total_score": settings.RUBRIC.cap_total_score,
     })
@@ -167,10 +172,14 @@ def api_work_detail(work_id):
     folder_path = work["folder_path"]
     track = work["track"]
 
-    docx_path = find_docx_file(folder_path)
-    docx_html = extract_docx_content(docx_path, as_html=True) if docx_path else "<p class='text-gray-500 italic'>未找到论述报告文档 (.docx)</p>"
+    docx_path = find_docx_file(folder_path) if track != "onsite" else None
+    docx_html = extract_docx_content(docx_path, as_html=True) if docx_path else (
+        "<p class='text-gray-500 italic'>现场考察为机房白模实操，无需提交论述文档。</p>"
+        if track == "onsite"
+        else "<p class='text-gray-500 italic'>未找到论述报告文档 (.docx)</p>"
+    )
 
-    effect_slots = find_effect_images(folder_path, track=track)
+    effect_slots = find_effect_images(folder_path, track=track, onsite_meta=work.get("onsite_meta"))
     effect_images_meta = [
         {
             "index": slot["index"],
@@ -221,7 +230,10 @@ def api_work_inspect_fbx(work_id):
     if not work:
         return jsonify({"success": False, "error": "Work not found"}), 404
 
-    metrics = inspect_work_folder(work["folder_path"])
+    if work["track"] == "onsite":
+        metrics = render_and_inspect_onsite(work.get("onsite_meta") or {})
+    else:
+        metrics = inspect_work_folder(work["folder_path"])
     storage.save_fbx_metrics(work_id, metrics)
     return jsonify({"success": True, "fbx_metrics": metrics})
 
@@ -294,7 +306,7 @@ def api_thumbnail(work_id):
     if not work:
         abort(404)
 
-    thumb_path = find_thumbnail(work["folder_path"])
+    thumb_path = find_thumbnail(work["folder_path"], track=work["track"])
     if thumb_path and os.path.exists(thumb_path):
         return send_file(thumb_path)
     abort(404)
@@ -306,7 +318,7 @@ def api_image(work_id, slot_index):
     if not work:
         abort(404)
 
-    slots = find_effect_images(work["folder_path"], track=work["track"])
+    slots = find_effect_images(work["folder_path"], track=work["track"], onsite_meta=work.get("onsite_meta"))
     for slot in slots:
         if slot["index"] == slot_index and slot["path"] and os.path.exists(slot["path"]):
             return send_file(slot["path"])

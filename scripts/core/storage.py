@@ -53,10 +53,11 @@ class ScoringStorage:
             conn.executescript("""
                 CREATE TABLE IF NOT EXISTS works (
                     work_id TEXT PRIMARY KEY,
-                    track TEXT NOT NULL CHECK(track IN ('individual', 'group')),
+                    track TEXT NOT NULL CHECK(track IN ('individual', 'group', 'onsite')),
                     folder_name TEXT NOT NULL,
                     folder_path TEXT NOT NULL,
                     project_name TEXT DEFAULT '',
+                    class_name TEXT DEFAULT '',
                     student_id TEXT DEFAULT '',
                     student_name TEXT DEFAULT '',
                     ai_scores_json TEXT DEFAULT '{}',
@@ -71,6 +72,7 @@ class ScoringStorage:
                     ai_declaration TEXT DEFAULT '',
                     is_blender INTEGER DEFAULT 0,
                     fbx_metrics_json TEXT DEFAULT NULL,
+                    onsite_meta_json TEXT DEFAULT NULL,
                     graded INTEGER DEFAULT 0,
                     created_at TEXT DEFAULT '',
                     updated_at TEXT DEFAULT ''
@@ -106,6 +108,7 @@ class ScoringStorage:
         effective_total = row["teacher_total_score"] if row["teacher_total_score"] is not None else row["ai_total_score"]
         effective_comments = row["teacher_comments"] if row["teacher_comments"] is not None else row["ai_comments"]
         fbx_metrics = json.loads(row["fbx_metrics_json"]) if row["fbx_metrics_json"] else None
+        onsite_meta = json.loads(row["onsite_meta_json"]) if "onsite_meta_json" in row.keys() and row["onsite_meta_json"] else None
 
         return {
             "work_id": row["work_id"],
@@ -113,6 +116,7 @@ class ScoringStorage:
             "folder_name": row["folder_name"],
             "folder_path": row["folder_path"],
             "project_name": row["project_name"] or row["folder_name"],
+            "class_name": row["class_name"] if "class_name" in row.keys() else "",
             "student_id": row["student_id"] or "",
             "student_name": row["student_name"] or "",
             "scores": effective_scores,
@@ -128,6 +132,7 @@ class ScoringStorage:
             "ai_declaration": row["ai_declaration"] or "",
             "is_blender": bool(row["is_blender"]),
             "fbx_metrics": fbx_metrics,
+            "onsite_meta": onsite_meta,
             "poly_count": (fbx_metrics or {}).get("poly_count", 0),
             "graded": bool(row["graded"]),
             "members": members if members is not None else [],
@@ -140,16 +145,19 @@ class ScoringStorage:
         folder_name: str,
         folder_path: str,
         project_name: str = "",
+        class_name: str = "",
         student_id: str = "",
         student_name: str = "",
         is_blender: bool = False,
         default_members: Optional[List[Dict[str, str]]] = None,
+        onsite_meta: Optional[Dict[str, Any]] = None,
     ) -> str:
         """从磁盘发现作品并入库（已存在时仅更新路径与基础元数据，不覆盖已有成绩）"""
         work_id = make_work_id(track, folder_name)
         now = _now_iso()
+        onsite_meta_str = json.dumps(onsite_meta, ensure_ascii=False) if onsite_meta is not None else None
         with self._connect() as conn:
-            cur = conn.execute("SELECT work_id, student_id, student_name FROM works WHERE work_id = ?", (work_id,))
+            cur = conn.execute("SELECT work_id FROM works WHERE work_id = ?", (work_id,))
             existing = cur.fetchone()
             if existing:
                 conn.execute(
@@ -157,23 +165,28 @@ class ScoringStorage:
                     UPDATE works
                     SET folder_path = ?,
                         project_name = COALESCE(NULLIF(project_name, ''), ?),
+                        class_name = COALESCE(NULLIF(?, ''), class_name),
                         student_id = COALESCE(NULLIF(student_id, ''), ?),
                         student_name = COALESCE(NULLIF(student_name, ''), ?),
                         is_blender = CASE WHEN ? = 1 THEN 1 ELSE is_blender END,
+                        onsite_meta_json = COALESCE(?, onsite_meta_json),
                         updated_at = ?
                     WHERE work_id = ?
                     """,
-                    (folder_path, project_name, student_id, student_name, int(is_blender), now, work_id),
+                    (folder_path, project_name, class_name, student_id, student_name, int(is_blender), onsite_meta_str, now, work_id),
                 )
             else:
                 conn.execute(
                     """
                     INSERT INTO works (
-                        work_id, track, folder_name, folder_path, project_name,
-                        student_id, student_name, is_blender, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        work_id, track, folder_name, folder_path, project_name, class_name,
+                        student_id, student_name, is_blender, onsite_meta_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (work_id, track, folder_name, folder_path, project_name, student_id, student_name, int(is_blender), now, now),
+                    (
+                        work_id, track, folder_name, folder_path, project_name, class_name,
+                        student_id, student_name, int(is_blender), onsite_meta_str, now, now,
+                    ),
                 )
 
             if track == "group" and default_members:
@@ -431,14 +444,23 @@ class ScoringStorage:
 
     def get_aggregated_students(self) -> List[Dict[str, Any]]:
         """
-        双轨制核心聚合视图：
-        以全体个人作品为基准，按 学号（优先）或 姓名 关联所属小组整合作品，计算附加分与最终总分。
-        若存在仅出现在小组作品中、但未提交个人作品的学生，也会单独标出提醒。
+        三轨制核心聚合视图：
+        按 学号（优先）或 姓名 聚合「个人独立作品 + 现场考察 + 小组整合附加分」，
+        计算期末总分 = min(cap, round(个人*(1-w) + 现场*w + 小组附加分))。
         """
         ind_works = self.list_works(track="individual")
         grp_works = self.list_works(track="group")
+        onsite_works = self.list_works(track="onsite")
 
-        # 建立小组映射索引（支持按 student_id 和 student_name 两种查找）
+        # 建立三类索引
+        onsite_by_sid: Dict[str, Dict[str, Any]] = {}
+        onsite_by_name: Dict[str, Dict[str, Any]] = {}
+        for ow in onsite_works:
+            if ow["student_id"]:
+                onsite_by_sid[ow["student_id"].strip()] = ow
+            if ow["student_name"]:
+                onsite_by_name[ow["student_name"].strip()] = ow
+
         group_by_sid: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {}
         group_by_name: Dict[str, tuple[Dict[str, Any], Dict[str, Any]]] = {}
         for g in grp_works:
@@ -450,19 +472,20 @@ class ScoringStorage:
                 if sname:
                     group_by_name[sname] = (g, m)
 
+        matched_onsite_ids = set()
         matched_group_member_keys = set()
         students_list: List[Dict[str, Any]] = []
 
-        for w in ind_works:
-            sid = w["student_id"].strip()
-            sname = w["student_name"].strip() or w["folder_name"]
-            ind_score = float(w["total_score"] or 0)
-
-            grp_match = None
-            if sid and sid in group_by_sid:
-                grp_match = group_by_sid[sid]
-            elif sname and sname in group_by_name:
-                grp_match = group_by_name[sname]
+        def _build_record(
+            sid: str,
+            sname: str,
+            ind_w: Optional[Dict[str, Any]],
+            ons_w: Optional[Dict[str, Any]],
+            grp_match: Optional[tuple[Dict[str, Any], Dict[str, Any]]],
+        ) -> Dict[str, Any]:
+            ind_score = float(ind_w["total_score"] or 0) if ind_w else 0.0
+            ons_score = float(ons_w["total_score"] or 0) if ons_w else 0.0
+            class_name = (ons_w.get("class_name") if ons_w else "") or (ind_w.get("class_name") if ind_w else "") or ""
 
             group_work_id = ""
             group_name = ""
@@ -473,7 +496,6 @@ class ScoringStorage:
 
             if grp_match:
                 g, m = grp_match
-                matched_group_member_keys.add((g["work_id"], m["student_name"]))
                 group_work_id = g["work_id"]
                 group_name = g["project_name"] or g["folder_name"]
                 group_score = float(g["total_score"] or 0)
@@ -481,23 +503,31 @@ class ScoringStorage:
                 bonus_override = m.get("bonus_override")
                 group_confirmed = bool(g["confirmed"])
 
-            calc = settings.RUBRIC.compute_final_dual_score(
+            calc = settings.RUBRIC.compute_final_multi_score(
                 individual_score=ind_score,
                 group_score=group_score,
+                onsite_score=ons_score,
                 member_factor=member_factor,
                 bonus_override=bonus_override,
             )
 
-            students_list.append({
+            ind_conf = bool(ind_w["confirmed"]) if ind_w else False
+            ons_conf = bool(ons_w["confirmed"]) if ons_w else True
+
+            return {
                 "student_id": sid or "N/A",
                 "student_name": sname,
-                "individual_work_id": w["work_id"],
-                "project_name": w["project_name"],
+                "class_name": class_name,
+                "individual_work_id": ind_w["work_id"] if ind_w else "",
+                "project_name": ind_w["project_name"] if ind_w else "【未交个人作品】",
                 "individual_score": round(ind_score, 2),
-                "individual_scores_detail": w["scores"],
-                "individual_confirmed": bool(w["confirmed"]),
-                "uses_ai": bool(w["uses_ai"]),
-                "poly_count": w["poly_count"],
+                "individual_scores_detail": ind_w["scores"] if ind_w else {},
+                "individual_confirmed": ind_conf,
+                "uses_ai": bool(ind_w["uses_ai"]) if ind_w else False,
+                "poly_count": ind_w["poly_count"] if ind_w else (ons_w["poly_count"] if ons_w else 0),
+                "onsite_work_id": ons_w["work_id"] if ons_w else "",
+                "onsite_score": round(ons_score, 2),
+                "onsite_confirmed": bool(ons_w["confirmed"]) if ons_w else False,
                 "group_work_id": group_work_id,
                 "group_name": group_name,
                 "group_score": round(group_score, 2),
@@ -505,44 +535,39 @@ class ScoringStorage:
                 "bonus_override": bonus_override,
                 "bonus_score": calc["bonus_score"],
                 "final_score": calc["final_score"],
-                "confirmed": bool(w["confirmed"]) and group_confirmed,
-                "missing_individual": False,
-            })
+                "confirmed": (ind_conf if ind_w else True) and ons_conf and group_confirmed and bool(ind_w or ons_w),
+                "missing_individual": ind_w is None,
+            }
 
-        # 检查是否有人只在小组名单里出现、却没交个人作品（学术诚信/缺交预警）
+        # 1. 以个人作品为主轴聚合
+        for w in ind_works:
+            sid = w["student_id"].strip()
+            sname = w["student_name"].strip() or w["folder_name"]
+            ons_w = (onsite_by_sid.get(sid) if sid else None) or onsite_by_name.get(sname)
+            if ons_w:
+                matched_onsite_ids.add(ons_w["work_id"])
+            grp_match = (group_by_sid.get(sid) if sid else None) or group_by_name.get(sname)
+            if grp_match:
+                matched_group_member_keys.add((grp_match[0]["work_id"], grp_match[1]["student_name"]))
+            students_list.append(_build_record(sid, sname, w, ons_w, grp_match))
+
+        # 2. 补充仅有现场考察、尚未提交个人作品的学生
+        for ow in onsite_works:
+            if ow["work_id"] in matched_onsite_ids:
+                continue
+            sid = ow["student_id"].strip()
+            sname = ow["student_name"].strip() or ow["folder_name"]
+            grp_match = (group_by_sid.get(sid) if sid else None) or group_by_name.get(sname)
+            if grp_match:
+                matched_group_member_keys.add((grp_match[0]["work_id"], grp_match[1]["student_name"]))
+            students_list.append(_build_record(sid, sname, None, ow, grp_match))
+
+        # 3. 补充仅出现在小组作品名单中的学生
         for g in grp_works:
             for m in g.get("members", []):
                 if (g["work_id"], m["student_name"]) in matched_group_member_keys:
                     continue
-                group_score = float(g["total_score"] or 0)
-                member_factor = float(m.get("member_factor", 1.0) if m.get("member_factor") is not None else 1.0)
-                bonus_override = m.get("bonus_override")
-                calc = settings.RUBRIC.compute_final_dual_score(
-                    individual_score=0.0,
-                    group_score=group_score,
-                    member_factor=member_factor,
-                    bonus_override=bonus_override,
-                )
-                students_list.append({
-                    "student_id": m.get("student_id") or "N/A",
-                    "student_name": m["student_name"],
-                    "individual_work_id": "",
-                    "project_name": "【未交个人作品】",
-                    "individual_score": 0,
-                    "individual_scores_detail": {},
-                    "individual_confirmed": False,
-                    "uses_ai": False,
-                    "poly_count": 0,
-                    "group_work_id": g["work_id"],
-                    "group_name": g["project_name"] or g["folder_name"],
-                    "group_score": round(group_score, 2),
-                    "member_factor": member_factor,
-                    "bonus_override": bonus_override,
-                    "bonus_score": calc["bonus_score"],
-                    "final_score": calc["final_score"],
-                    "confirmed": False,
-                    "missing_individual": True,
-                })
+                students_list.append(_build_record(m.get("student_id", ""), m["student_name"], None, None, (g, m)))
 
         return students_list
 
@@ -555,6 +580,7 @@ class ScoringStorage:
             "rubric_profile": settings.RUBRIC_PROFILE,
             "individual_works": self.list_works(track="individual"),
             "group_works": self.list_works(track="group"),
+            "onsite_works": self.list_works(track="onsite"),
             "aggregated_students": self.get_aggregated_students(),
         }
         tmp = out.with_name(out.name + ".tmp")

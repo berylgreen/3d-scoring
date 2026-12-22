@@ -7,6 +7,7 @@
 import base64
 import os
 import re
+import zipfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from docx import Document
@@ -157,25 +158,201 @@ def collect_works_from_disk(track: str) -> List[Dict]:
     return targets
 
 
+# ==============================================================================
+# 现场考察 zip 归组、编码兼容解压与目录扫描
+# ==============================================================================
+def parse_onsite_zip_name(filename: str) -> Optional[Dict[str, str]]:
+    """
+    解析现场考察 zip 命名（全面兼容真实学生变体）：
+    - 124722026094_张淇_终稿.zip
+    - 124722026095张钰.zip
+    - 124722026096汪志堂第二次.zip
+    - 124722026098林荣超第一次.zip
+    - 124722026118 黄依婷 最终版.zip
+    """
+    stem = Path(filename).stem.strip()
+    m = re.match(r'^(\d{8,16})[_\-\s—+]*([\u4e00-\u9fa5·]{2,4})(.*)$', stem)
+    if not m:
+        return None
+    sid = m.group(1).strip()
+    sname = m.group(2).strip()
+    rest = m.group(3).strip()
+
+    if re.search(r'(初稿|第一次|第1次|一稿|draft)', rest, re.IGNORECASE):
+        stage = "draft"
+    elif re.search(r'(终稿|最终|第二次|第2次|二稿|final)', rest, re.IGNORECASE):
+        stage = "final"
+    else:
+        stage = "unknown"
+
+    return {"student_id": sid, "student_name": sname, "stage": stage}
+
+
+def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> List[str]:
+    """安全解压 zip（兼容 Windows GBK/UTF-8 编码，跳过已解压文件）"""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    extracted: List[str] = []
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                raw_name = info.filename
+                # 修复非 UTF-8 标记的 Windows 中文压缩包乱码
+                if not (info.flag_bits & 0x800):
+                    try:
+                        raw_name = raw_name.encode("cp437").decode("gbk")
+                    except Exception:
+                        pass
+                base = os.path.basename(raw_name.replace("\\", "/"))
+                if not base or base.startswith("~$") or base.startswith("."):
+                    continue
+                target_file = dest_dir / base
+                if not target_file.exists() or target_file.stat().st_size != info.file_size:
+                    with zf.open(info, "r") as src, open(target_file, "wb") as dst:
+                        dst.write(src.read())
+                extracted.append(str(target_file))
+    except Exception as e:
+        logger.warning(f"解压现场考察包失败 {zip_path}: {e}")
+    return extracted
+
+
+def collect_onsite_works_from_disk() -> List[Dict]:
+    """
+    扫描 data_dir/现场考察/ 下的分班目录（优先 1班_output / 2班_output，其次 1班 / 2班），
+    按学号自动归组初稿与终稿 zip，并安全解压到 result/onsite_cache/<班级_学号_姓名>/。
+    """
+    root_dir = settings.ONSITE_WORKS_DIR
+    if not root_dir.exists() or not root_dir.is_dir():
+        return []
+
+    # 识别班级子目录：若同班存在 X班_output，优先用 _output 避免重复扫描
+    class_dirs: Dict[str, Path] = {}
+    for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
+        if not entry.is_dir() or entry.name in IGNORE_DIRS:
+            continue
+        m_cls = re.search(r'([1-9]班)', entry.name)
+        if not m_cls:
+            continue
+        cls_name = m_cls.group(1)
+        if cls_name not in class_dirs or "output" in entry.name.lower():
+            class_dirs[cls_name] = entry
+
+    results: List[Dict] = []
+    for cls_name, cls_dir in sorted(class_dirs.items()):
+        exam_cfg = settings.RUBRIC.get_class_exam_config(cls_name)
+        exam_title = exam_cfg.get("title", f"{cls_name}现场考察")
+        ref_img = exam_cfg.get("reference_image", "")
+
+        # 按学号归组所有 zip
+        grouped: Dict[str, Dict] = {}
+        for zp in sorted(cls_dir.glob("*.zip"), key=lambda p: p.stat().st_mtime):
+            parsed = parse_onsite_zip_name(zp.name)
+            if not parsed:
+                continue
+            sid = parsed["student_id"]
+            rec = grouped.setdefault(sid, {
+                "student_id": sid,
+                "student_name": parsed["student_name"],
+                "draft_zips": [],
+                "final_zips": [],
+                "unknown_zips": [],
+            })
+            if parsed["stage"] == "draft":
+                rec["draft_zips"].append(zp)
+            elif parsed["stage"] == "final":
+                rec["final_zips"].append(zp)
+            else:
+                rec["unknown_zips"].append(zp)
+
+        for sid, rec in sorted(grouped.items()):
+            sname = rec["student_name"]
+            draft_zip = rec["draft_zips"][-1] if rec["draft_zips"] else None
+            final_zip = rec["final_zips"][-1] if rec["final_zips"] else None
+
+            # 处理未标注阶段或仅提交一次的边界情况
+            if not final_zip and rec["unknown_zips"]:
+                final_zip = rec["unknown_zips"][-1]
+                if not draft_zip and len(rec["unknown_zips"]) >= 2:
+                    draft_zip = rec["unknown_zips"][0]
+            missing_final = False
+            if not final_zip and draft_zip:
+                final_zip = draft_zip
+                missing_final = True
+
+            folder_name = f"{cls_name}_{sid}_{sname}"
+            cache_dir = settings.ONSITE_CACHE_DIR / folder_name
+            draft_dir = cache_dir / "draft"
+            final_dir = cache_dir / "final"
+            renders_dir = cache_dir / "renders"
+            renders_dir.mkdir(parents=True, exist_ok=True)
+
+            draft_fbx = ""
+            final_fbx = ""
+            has_draft_max = False
+            has_final_max = False
+
+            if draft_zip and not missing_final:
+                files = _safe_extract_zip(draft_zip, draft_dir)
+                draft_fbx = next((f for f in files if f.lower().endswith(".fbx")), "")
+                has_draft_max = any(f.lower().endswith((".max", ".blend")) for f in files)
+            if final_zip:
+                files = _safe_extract_zip(final_zip, final_dir)
+                final_fbx = next((f for f in files if f.lower().endswith(".fbx")), "")
+                has_final_max = any(f.lower().endswith((".max", ".blend")) for f in files)
+
+            results.append({
+                "track": "onsite",
+                "folder_name": folder_name,
+                "folder_path": str(cache_dir),
+                "project_name": f"{exam_title} ({sname})",
+                "class_name": cls_name,
+                "student_id": sid,
+                "student_name": sname,
+                "onsite_meta": {
+                    "class_name": cls_name,
+                    "exam_title": exam_title,
+                    "reference_image": ref_img,
+                    "draft_zip": str(draft_zip) if draft_zip and not missing_final else "",
+                    "final_zip": str(final_zip) if final_zip else "",
+                    "draft_fbx": draft_fbx,
+                    "final_fbx": final_fbx,
+                    "has_draft": bool(draft_zip and not missing_final),
+                    "has_final": bool(final_zip and not missing_final),
+                    "has_draft_max": has_draft_max,
+                    "has_final_max": has_final_max,
+                    "renders_dir": str(renders_dir),
+                },
+            })
+    return results
+
+
 def sync_disk_to_db(tracks: Optional[List[str]] = None) -> int:
-    """将磁盘上的个人/小组作品同步入 SQLite 数据库，返回发现总数"""
+    """将磁盘上的个人/小组/现场考察作品同步入 SQLite 数据库，返回发现总数"""
     storage = get_storage()
-    target_tracks = tracks or (["individual", "group"] if settings.RUBRIC.is_dual_track else ["group"])
+    if tracks is None:
+        target_tracks = ["individual", "group"]
+        if settings.RUBRIC.has_onsite_track:
+            target_tracks.append("onsite")
+    else:
+        target_tracks = tracks
+
     count = 0
     for track in target_tracks:
-        items = collect_works_from_disk(track)
+        items = collect_onsite_works_from_disk() if track == "onsite" else collect_works_from_disk(track)
         for item in items:
-            # 检测是否含 .blend 文件
             blend_files = _fast_rglob(item["folder_path"], [".blend"])
             storage.upsert_discovered_work(
                 track=track,
                 folder_name=item["folder_name"],
                 folder_path=item["folder_path"],
                 project_name=item.get("project_name", item["folder_name"]),
+                class_name=item.get("class_name", ""),
                 student_id=item.get("student_id", ""),
                 student_name=item.get("student_name", ""),
                 is_blender=bool(blend_files),
                 default_members=item.get("members"),
+                onsite_meta=item.get("onsite_meta"),
             )
             count += 1
     return count
@@ -265,17 +442,38 @@ def find_render_images(folder_path: str) -> List[str]:
     return [str(p) for p in imgs]
 
 
-def find_effect_images(folder_path: str, track: str = "individual") -> List[Dict[str, str]]:
+def find_effect_images(folder_path: str, track: str = "individual", onsite_meta: Optional[Dict] = None) -> List[Dict[str, str]]:
     """
     按 Rubric 槽位配置返回结构化效果图列表:
     [{"index": 0, "label": "0_主参考图", "path": "..."}, ...]
     - 个人作品：固定 8 槽 (0~7)
     - 小组整合作品：固定 4 槽 (0~3) + 动态追加 4+ 槽
+    - 现场考察：0号考题参考图 + 1~5号 Blender 自动渲染的白模/线框/初稿对比图
     """
     slot_cfg = settings.RUBRIC.get_image_slots(track)
     fixed_count = int(slot_cfg.get("fixed_count", 8))
     dynamic_extra = bool(slot_cfg.get("dynamic_extra", False))
     base_labels = list(slot_cfg.get("labels", []))
+
+    if track == "onsite":
+        renders_dir = Path(onsite_meta.get("renders_dir", "")) if onsite_meta else Path(folder_path) / "renders"
+        ref_img = (onsite_meta or {}).get("reference_image", "")
+        expected_files = [
+            ref_img if ref_img and os.path.exists(ref_img) else "",
+            str(renders_dir / "1_终稿主视角白模.png") if (renders_dir / "1_终稿主视角白模.png").exists() else "",
+            str(renders_dir / "2_终稿背面视角白模.png") if (renders_dir / "2_终稿背面视角白模.png").exists() else "",
+            str(renders_dir / "3_终稿侧视角白模.png") if (renders_dir / "3_终稿侧视角白模.png").exists() else "",
+            str(renders_dir / "4_终稿主视角线框.png") if (renders_dir / "4_终稿主视角线框.png").exists() else "",
+            str(renders_dir / "5_初稿对比白模.png") if (renders_dir / "5_初稿对比白模.png").exists() else "",
+        ]
+        return [
+            {
+                "index": i,
+                "label": base_labels[i] if i < len(base_labels) else f"{i}_视图",
+                "path": expected_files[i] if i < len(expected_files) else "",
+            }
+            for i in range(fixed_count)
+        ]
 
     if not folder_path or not os.path.exists(folder_path):
         return [
@@ -341,8 +539,13 @@ def find_effect_images(folder_path: str, track: str = "individual") -> List[Dict
     return slots
 
 
-def find_thumbnail(folder_path: str) -> Optional[str]:
-    """优先使用 1_最终渲染 图作为作品卡片头图"""
+def find_thumbnail(folder_path: str, track: str = "individual") -> Optional[str]:
+    """优先使用 1_最终渲染 / 1_终稿主视角白模 图作为作品卡片头图"""
+    if track == "onsite":
+        p = Path(folder_path) / "renders" / "1_终稿主视角白模.png"
+        if p.exists():
+            return str(p)
+        return None
     render_images = find_render_images(folder_path)
     if render_images:
         for img in render_images:

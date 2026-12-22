@@ -33,7 +33,19 @@ class RubricConfig:
 
     @property
     def is_dual_track(self) -> bool:
-        return self.scoring_architecture == "dual_track"
+        return self.scoring_architecture in ("dual_track", "multi_track")
+
+    @property
+    def has_onsite_track(self) -> bool:
+        return "onsite" in self.raw
+
+    @property
+    def onsite_weight(self) -> float:
+        return float(self.formula.get("onsite_weight", 0.10))
+
+    @property
+    def individual_weight(self) -> float:
+        return round(1.0 - self.onsite_weight, 4)
 
     @property
     def bonus_weight(self) -> float:
@@ -102,28 +114,60 @@ class RubricConfig:
             cleaned[key] = max(0, min(max_val, num))
         return cleaned
 
-    def compute_final_dual_score(self, individual_score: float, group_score: float, member_factor: float = 1.0, bonus_override: Optional[float] = None) -> Dict[str, float]:
+    def get_class_exam_config(self, class_name: str) -> Dict[str, Any]:
+        """按班级名获取现场考察考题配置（参考图路径与构件清单）"""
+        exams = self.get_track("onsite").get("class_exams", {})
+        if class_name in exams:
+            return exams[class_name]
+        for k, v in exams.items():
+            if k in (class_name or ""):
+                return v
+        return next(iter(exams.values()), {})
+
+    def compute_final_multi_score(
+        self,
+        individual_score: float,
+        group_score: float = 0.0,
+        onsite_score: float = 0.0,
+        member_factor: float = 1.0,
+        bonus_override: Optional[float] = None,
+    ) -> Dict[str, float]:
         """
-        计算双轨制最终成绩：
-        - 若 bonus_override 不为 None，直接使用教师覆盖的附加分；
-        - 否则 bonus = round(group_score * bonus_weight * member_factor, 2)
-        - final = round(individual_score + bonus) 并按 cap_total_score 封顶
+        三轨制期末总成绩计算（与 Excel ROUND() 严格一致）：
+        期末 = min(cap, round(个人作品分 * (1 - onsite_weight) + 现场考察分 * onsite_weight + 小组附加分))
         """
         if bonus_override is not None:
             bonus = float(bonus_override)
         else:
             bonus = _round_half_up(float(group_score) * self.bonus_weight * float(member_factor), 2)
-        raw_total = float(individual_score) + bonus
+
+        w_on = self.onsite_weight if self.has_onsite_track else 0.0
+        w_ind = 1.0 - w_on
+        weighted_base = float(individual_score) * w_ind + float(onsite_score) * w_on
+        raw_total = weighted_base + bonus
         rounded_total = _round_half_up(raw_total, 0)
+
         if self.cap_total_score is not None:
             final_score = min(self.cap_total_score, rounded_total)
         else:
             final_score = rounded_total
+
         return {
             "bonus_score": _round_half_up(bonus, 2),
+            "weighted_base": _round_half_up(weighted_base, 2),
             "raw_total": _round_half_up(raw_total, 2),
             "final_score": int(final_score),
         }
+
+    # 向后兼容别名
+    def compute_final_dual_score(self, individual_score: float, group_score: float, member_factor: float = 1.0, bonus_override: Optional[float] = None) -> Dict[str, float]:
+        return self.compute_final_multi_score(
+            individual_score=individual_score,
+            group_score=group_score,
+            onsite_score=0.0,
+            member_factor=member_factor,
+            bonus_override=bonus_override,
+        )
 
     def to_frontend_dict(self) -> Dict[str, Any]:
         """导出给 Web 前端的精简配置字典"""
@@ -134,7 +178,10 @@ class RubricConfig:
             "course_type": self.course_type,
             "supports_video": self.supports_video,
             "supports_fbx_inspect": self.supports_fbx_inspect,
+            "has_onsite_track": self.has_onsite_track,
             "formula": {
+                "onsite_weight": self.onsite_weight,
+                "individual_weight": self.individual_weight,
                 "bonus_weight": self.bonus_weight,
                 "cap_total_score": self.cap_total_score,
                 "default_member_factor": self.default_member_factor,
@@ -146,6 +193,10 @@ class RubricConfig:
             "group": {
                 "dimensions": self.get_dimensions("group"),
                 "image_slots": self.get_image_slots("group"),
+            },
+            "onsite": {
+                "dimensions": self.get_dimensions("onsite"),
+                "image_slots": self.get_image_slots("onsite"),
             },
         }
 

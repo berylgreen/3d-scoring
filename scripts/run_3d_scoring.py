@@ -22,16 +22,17 @@ from core.logger import logger
 from core.storage import get_storage
 from core.data_loader import sync_disk_to_db
 from tools.inspect_fbx import batch_inspect_all
+from tools.render_onsite_fbx import batch_render_onsite
 from batch_grader.grader_app import run_batch
 
 
 def main():
-    parser = argparse.ArgumentParser(description="3D 作品双轨制自动评分 CLI")
-    parser.add_argument("--track", choices=["all", "individual", "group"], default="all", help="目标轨道")
+    parser = argparse.ArgumentParser(description="3D 作品三轨制自动评分 CLI")
+    parser.add_argument("--track", choices=["all", "individual", "group", "onsite"], default="all", help="目标轨道")
     parser.add_argument("--work-id", default=None, help="仅重评指定 work_id")
     parser.add_argument("--regrade", action="store_true", help="强制重新评分")
-    parser.add_argument("--skip-fbx", action="store_true", help="跳过 FBX 几何体检")
-    parser.add_argument("--inspect-only", action="store_true", help="仅同步目录并执行 FBX 几何体检")
+    parser.add_argument("--skip-fbx", action="store_true", help="跳过 FBX 几何体检/自动渲染")
+    parser.add_argument("--inspect-only", action="store_true", help="仅同步目录并执行 FBX 体检/现场考察出图（不调用LLM）")
     parser.add_argument("--export-json", action="store_true", help="导出 JSON 快照备份")
     args = parser.parse_args()
 
@@ -41,7 +42,10 @@ def main():
         return
 
     if args.inspect_only:
-        batch_inspect_all(force=args.regrade)
+        if args.track in ("all", "onsite"):
+            batch_render_onsite(force=args.regrade)
+        if args.track in ("all", "individual", "group"):
+            batch_inspect_all(force=args.regrade)
         return
 
     run_batch(

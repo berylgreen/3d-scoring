@@ -1,22 +1,24 @@
-# 2026-2027学年第一学期 《三维建模技术》双轨制评分配置
+# 2026-2027学年第一学期 《三维建模技术》三轨制多维度评分配置
 id: "modeling_2026_fall"
-name: "三维建模技术 (2026-2027上 · 个人独立 + 小组整合附加分)"
-scoring_architecture: "dual_track"  # dual_track | legacy_single
+name: "三维建模技术 (2026-2027上 · 个人独立 + 小组整合附加分 + 现场考察)"
+scoring_architecture: "multi_track"  # multi_track (individual + group + onsite) | legacy_single
 course_type: "modeling"
 supports_video: false
 supports_fbx_inspect: true
 
-# 目录约定
+# 目录约定（相对于 data_dir）
 directories:
-  individual: "个人作品"
-  group: "小组作品"
+  individual: "期末作品/个人作品"
+  group: "期末作品/小组作品"
+  onsite: "现场考察"
 
-# 计分策略配置
+# 计分策略配置（所有比例均可直接调节）
 formula:
-  # 最终成绩 = min(cap_total_score, round(个人作品分 + 小组整合分 * bonus_weight * 个人协同系数))
-  bonus_weight: 0.10          # 小组100分折算系数（0.10 = 最高加10分；可改为0.15等）
-  cap_total_score: 100        # 期末总分封顶值（设为 null 或 0 表示不封顶）
-  default_member_factor: 1.0  # 组内默认协同系数（1.0表示共享完整小组附加分，教师可按分工微调）
+  # 期末总分 = min(cap_total_score, round(个人作品分 * (1 - onsite_weight) + 现场考察分 * onsite_weight + 小组附加分))
+  onsite_weight: 0.10          # 现场考察占期末成绩比例（默认 10%，可调）
+  bonus_weight: 0.10           # 小组100分折算为附加分的系数（默认 0.10，最高+10分）
+  cap_total_score: 100         # 期末总分封顶值（设为 null 或 0 表示不封顶）
+  default_member_factor: 1.0   # 小组默认协同系数
 
 # 轨道一：个人独立作品（全体必交，满分100分）
 individual:
@@ -62,7 +64,6 @@ individual:
       label: "整体视觉效果"
       max: 10
       desc: "画面整体和谐统一，历史写实氛围浓郁，具备较强的艺术表现力与视觉感染力"
-  # 效果图槽位定义（0~7 共8张固定语义槽位）
   image_slots:
     fixed_count: 8
     dynamic_extra: false
@@ -94,7 +95,6 @@ group:
       label: "C. 全景渲染"
       max: 30
       desc: "整合后的复合历史场景布光统一，氛围浓郁，全景镜头具备历史叙事感"
-  # 小组效果图：0_主参考图, 1_最终渲染, 2+_全景特写（至少4槽，支持超出动态追加）
   image_slots:
     fixed_count: 4
     dynamic_extra: true
@@ -105,3 +105,45 @@ group:
       - "3_全景特写2"
   doc_penalty_key: "panorama_rendering"
   doc_penalty_cap: 15
+
+# 轨道三：现场考察（机房4节白模实操，初稿+终稿，100分制评审，按 onsite_weight 计入期末）
+onsite:
+  prompt_key: "MODELING_2026_ONSITE"
+  dimensions:
+    - key: "structure_proportion"
+      label: "结构比例"
+      max: 35
+      desc: "地台切面、建筑主体轮廓与特征构件比例准确，高度还原考题参考图空间布局"
+    - key: "details_props"
+      label: "细节与道具"
+      max: 35
+      desc: "屋瓦、门窗格、特征难点构件及核心配景道具（木桶/手推车/粮袋等）完整丰富"
+    - key: "topology"
+      label: "拓扑布线"
+      max: 20
+      desc: "结合自动线框渲染与FBX几何体检：四边面为主，无明显重面、破面、非流形边"
+    - key: "process_standard"
+      label: "规范与过程"
+      max: 10
+      desc: "按要求提交初稿与终稿（含未三角化FBX与MAX），初稿到终稿演进合理自然"
+  # 现场考察自动渲染视图槽位（由 Blender 5.3 自动生成 + 0号考题参考图）
+  image_slots:
+    fixed_count: 6
+    dynamic_extra: false
+    labels:
+      - "0_考题参考图"
+      - "1_终稿主视角白模"
+      - "2_终稿背面视角白模"
+      - "3_终稿侧视角白模"
+      - "4_终稿主视角线框"
+      - "5_初稿对比白模"
+  # 分班考题参考图与构件清单
+  class_exams:
+    "1班":
+      title: "B2 欧式风车磨坊"
+      reference_image: "E:\\3陈忱\\1协和学院\\协和学院教学\\考试\\现场考察图片收集\\2026-2027\\上\\方案B_欧式工坊\\B2_风车磨坊.jpg"
+      checklist: "地台与地形(方形土层草地地台+石板路+石阶+双侧木栅栏)；核心建筑(石砌底层塔楼+半木二层阁楼+双色瓦坡顶+石砌烟囱)；特色难点(4叶木格布帆大风车旋转阵列+侧边悬挑木滑轮吊臂与绳钩)；核心配景道具(3叠放粮袋、石磨盘、2木桶、木手推车、木装卸平台与木梯、灌木石块)"
+    "2班":
+      title: "B1 欧式面包烘焙坊"
+      reference_image: "E:\\3陈忱\\1协和学院\\协和学院教学\\考试\\现场考察图片收集\\2026-2027\\上\\方案B_欧式工坊\\B1_面包烘焙坊.jpg"
+      checklist: "地台与地形(方形石砌地台+鹅卵石铺装+草皮边角+木栅栏)；核心建筑(半木结构红瓦坡顶小屋+石砌烟囱+条纹布遮阳棚+拱形木门)；特色难点(外置圆拱砖砌烤炉+铁艺招牌与提灯)；核心配景道具(面包展示货摊与法棍面包、2面粉袋、2木桶、木柴架、木手推车、石阶)"

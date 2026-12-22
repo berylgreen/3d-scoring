@@ -1,20 +1,21 @@
 # 评分配置集（对应 config/rubrics/<rubric_profile>.yaml）
 rubric_profile: "modeling_2026_fall"
 
-# 数据存放路径（其下包含 个人作品/ 和 小组作品/ 子目录）
-data_dir: "E:\\3陈忱\\1协和学院\\协和学院教学\\考试\\2026-2027上\\三维建模技术"
+# 数据存放路径（其下包含 期末作品/个人作品、期末作品/小组作品、现场考察/1班|2班_output 等）
+data_dir: "Z:\\学生文件\\考试学生答卷\\2026-2027上\\三维建模技术"
 
-# 可选：自定义小组附加分折算系数（覆盖 rubric 默认值；留空则使用 rubric_profile 内置值）
-# bonus_weight: 0.10
+# 可选：自定义权重覆盖（留空则使用 rubric_profile 内置默认值）
+# onsite_weight: 0.10   # 现场考察占期末成绩比例（默认 10%，个人作品自动占 1 - onsite_weight）
+# bonus_weight: 0.10    # 小组整合100分折算为附加分的系数（默认 0.10）
 
-# Blender 可执行文件路径（用于 .fbx 自动几何与拓扑体检）
+# Blender 可执行文件路径（用于 .fbx 几何体检与现场考察白模/线框自动渲染）
 blender_exe: "C:\\Program Files\\Blender Foundation\\Blender 5.3\\blender.exe"
 
 # 评分行为配置
 enable_llm_grading: true
 api_delay_seconds: 5
 
-# Web 服务安全配置（默认仅监听本机，严禁在校园网随意开启 0.0.0.0 + debug）
+# Web 服务安全配置（默认仅监听本机）
 web_host: "127.0.0.1"
 web_port: 5000
 web_debug: false

@@ -25,6 +25,7 @@
             <div class="nav-tabs-inline" style="display:flex; gap:15px; margin-right:20px;">
                 <a href="/?track=individual" style="color:var(--text-secondary); text-decoration:none; padding:4px 8px;">👤 个人作品</a>
                 <a href="/?track=group" style="color:var(--text-secondary); text-decoration:none; padding:4px 8px;">👥 小组整合</a>
+                <a href="/?track=onsite" style="color:var(--text-secondary); text-decoration:none; padding:4px 8px;">🏫 现场考察</a>
                 <a href="/students" style="color:var(--text-secondary); text-decoration:none; padding:4px 8px;">📊 学生总成绩</a>
             </div>
             <span style="color:var(--border-color); margin-right:15px;">|</span>
@@ -208,6 +209,9 @@
             const triClass = metrics.tri_ratio > 85 ? 'fbx-warn' : '';
             const nmClass = metrics.non_manifold_edges > 0 ? 'fbx-warn' : 'fbx-ok';
             const uvClass = metrics.has_uv ? 'fbx-ok' : 'fbx-warn';
+            const growthHtml = metrics.draft_status === 'ok'
+                ? `<div style="margin-top:4px;color:#58a6ff;font-size:0.8rem;">初稿→终稿演进: ${(metrics.draft_poly_count || 0).toLocaleString()} 面 → ${(metrics.poly_count || 0).toLocaleString()} 面 (${metrics.poly_growth >= 0 ? '+' : ''}${metrics.poly_growth})</div>`
+                : (TRACK === 'onsite' ? `<div style="margin-top:4px;color:#f0883e;font-size:0.8rem;">初稿状态: ${esc(metrics.draft_status || '未提交')}</div>` : '');
             box.innerHTML = `
                 <div class="fbx-grid">
                     <div class="fbx-metric"><span>总面数</span><b>${(metrics.poly_count || 0).toLocaleString()}</b></div>
@@ -219,6 +223,7 @@
                     <div class="fbx-metric"><span>UV 通道</span><b class="${uvClass}">${metrics.has_uv ? '完整' : '缺失 ' + metrics.uv_missing_meshes + ' 个'}</b></div>
                     <div class="fbx-metric"><span>材质数</span><b>${metrics.material_count || 0}</b></div>
                 </div>
+                ${growthHtml}
                 <div style="margin-top:6px;color:var(--text-secondary);font-size:0.8rem;">
                     包围盒 (X×Y×Z): ${dims[0]}m × ${dims[1]}m × ${dims[2]}m · ${esc(metrics.fbx_file || '')}
                 </div>
@@ -234,10 +239,12 @@
             document.getElementById('workTitle').innerText = w.project_name || w.folder_name;
             document.getElementById('workSubMeta').innerText = w.track === 'individual'
                 ? `学号: ${w.student_id || '未解析'} · 姓名: ${w.student_name || '未解析'} · 目录: ${w.folder_name}`
-                : `小组目录: ${w.folder_name} · 折算附加分系数 ×${rubric.formula.bonus_weight}`;
+                : (w.track === 'onsite'
+                    ? `班级: ${w.class_name || '未知'} · 学号: ${w.student_id} · 姓名: ${w.student_name} · 期末权重 ${(rubric.formula.onsite_weight * 100).toFixed(0)}%`
+                    : `小组目录: ${w.folder_name} · 折算附加分系数 ×${rubric.formula.bonus_weight}`);
 
             const trackTag = document.getElementById('trackTag');
-            trackTag.innerText = w.track === 'individual' ? '👤 个人独立作品' : '👥 小组整合附加分';
+            trackTag.innerText = w.track === 'individual' ? '👤 个人独立作品' : (w.track === 'onsite' ? '🏫 现场考察白模' : '👥 小组整合附加分');
             document.getElementById('usesAiTag').classList.toggle('hidden', !w.uses_ai);
             document.getElementById('blenderTag').classList.toggle('hidden', !w.is_blender);
 

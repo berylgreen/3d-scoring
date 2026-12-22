@@ -32,10 +32,12 @@ from core.data_loader import (
     extract_docx_content,
     smart_truncate_document,
     find_render_images,
+    find_effect_images,
     extract_and_save_docx_images,
     find_video_file,
 )
 from tools.inspect_fbx import inspect_work_folder, format_fbx_metrics_for_prompt
+from tools.render_onsite_fbx import render_and_inspect_onsite, format_onsite_metrics_for_prompt
 from batch_grader import prompts
 
 
@@ -119,6 +121,9 @@ class DualTrackEvaluator:
 
     def grade_work(self, work: Dict[str, Any], clear_teacher_override: bool = False) -> Dict[str, Any]:
         track = work["track"]
+        if track == "onsite":
+            return self._grade_onsite_work(work, clear_teacher_override=clear_teacher_override)
+
         folder_path = work["folder_path"]
 
         fbx_metrics = self._ensure_fbx_metrics(work)
@@ -236,6 +241,74 @@ class DualTrackEvaluator:
                 except Exception:
                     pass
 
+    def _grade_onsite_work(self, work: Dict[str, Any], clear_teacher_override: bool = False) -> Dict[str, Any]:
+        """现场考察白模自动评分：自动触发 Blender 白模/线框渲染 + 分班考题对照评分"""
+        onsite_meta = work.get("onsite_meta") or {}
+        metrics = work.get("fbx_metrics")
+        if not self.skip_fbx and (not metrics or metrics.get("status") != "ok"):
+            logger.info(f"  [现场出图与体检] Blender 正在渲染 {work['folder_name']} ...")
+            metrics = render_and_inspect_onsite(onsite_meta)
+            self.storage.save_fbx_metrics(work["work_id"], metrics)
+
+        slots = find_effect_images(work["folder_path"], track="onsite", onsite_meta=onsite_meta)
+        img_paths = [s["path"] for s in slots if s.get("path") and os.path.exists(s["path"])]
+
+        uploaded_files = []
+        for img_path in img_paths:
+            try:
+                up = self.llm.upload_file(img_path, display_name=os.path.basename(img_path))
+                uploaded_files.append(up)
+                logger.info(f"  [现场图上传] {os.path.basename(img_path)}")
+            except Exception as e:
+                logger.warning(f"  [警告] 图片上传失败 {img_path}: {e}")
+
+        try:
+            cls_name = work.get("class_name") or onsite_meta.get("class_name", "")
+            exam_cfg = settings.RUBRIC.get_class_exam_config(cls_name)
+            onsite_metrics_text = format_onsite_metrics_for_prompt(metrics, onsite_meta)
+
+            prompt = prompts.MODELING_2026_ONSITE_PROMPT.format(
+                class_name=cls_name or "未知班级",
+                exam_title=exam_cfg.get("title", "现场考察"),
+                exam_checklist=exam_cfg.get("checklist", "按考题参考图核查"),
+                student_id=work.get("student_id") or "未解析",
+                student_name=work.get("student_name") or "未解析",
+                onsite_metrics_text=onsite_metrics_text,
+            )
+            schema = {
+                "type": "object",
+                "properties": {
+                    "scores": settings.RUBRIC.build_json_schema_for_scores("onsite"),
+                    "workload_comment": {"type": "string"},
+                    "comments": {"type": "string"},
+                },
+                "required": ["scores", "comments"],
+            }
+
+            result = self.llm.generate_structured(prompt=prompt, schema=schema, files=uploaded_files)
+            cleaned_scores = settings.RUBRIC.validate_and_clamp_scores("onsite", result.get("scores"))
+            comments = str(result.get("comments", "") or "")
+            workload_comment = str(result.get("workload_comment", "") or "")
+
+            self.storage.save_ai_grading(
+                work_id=work["work_id"],
+                scores=cleaned_scores,
+                comments=comments,
+                workload_comment=workload_comment,
+                uses_ai=False,
+                ai_declaration="机房断网实操",
+                clear_teacher_override=clear_teacher_override,
+            )
+            total = sum(cleaned_scores.values())
+            logger.info(f"  [完成] {work['work_id']} -> 现场考察分: {total}")
+            return {"work_id": work["work_id"], "total_score": total, "scores": cleaned_scores}
+        finally:
+            for uf in uploaded_files:
+                try:
+                    self.llm.delete_file(uf)
+                except Exception:
+                    pass
+
 
 def run_batch(
     track: str = "all",
@@ -252,7 +325,10 @@ def run_batch(
         logger.info("大模型评分已禁用 (enable_llm_grading=false)。")
         return
 
-    tracks = ["individual", "group"] if track == "all" else [track]
+    if track == "all":
+        tracks = ["individual", "group"] + (["onsite"] if settings.RUBRIC.has_onsite_track else [])
+    else:
+        tracks = [track]
     synced = sync_disk_to_db(tracks=tracks)
     logger.info(f"已同步磁盘作品入库: {synced} 个")
 
@@ -288,7 +364,7 @@ def run_batch(
 
 def main():
     parser = argparse.ArgumentParser(description="双轨制 3D 作品批量评分程序")
-    parser.add_argument("--track", choices=["all", "individual", "group"], default="all", help="评分轨道")
+    parser.add_argument("--track", choices=["all", "individual", "group", "onsite"], default="all", help="评分轨道")
     parser.add_argument("--work-id", default=None, help="仅对指定 work_id 执行重评")
     parser.add_argument("--regrade", action="store_true", help="忽略已有进度强制重评")
     parser.add_argument("--skip-fbx", action="store_true", help="跳过 FBX Blender 几何体检")

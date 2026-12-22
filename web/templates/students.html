@@ -29,8 +29,8 @@
             <div class="logo-section">
                 <div class="logo-icon">💠</div>
                 <div>
-                    <h1>三维作品评分系统 · 双轨成绩汇总</h1>
-                    <p class="subtitle">{{ rubric_name }} · 附加分折算系数 ×{{ bonus_weight }}</p>
+                    <h1>三维作品评分系统 · 三轨成绩汇总</h1>
+                    <p class="subtitle">{{ rubric_name }} · 个人×{{ ((1 - onsite_weight) * 100)|round|int }}% + 现场×{{ (onsite_weight * 100)|round|int }}% + 小组附加(×{{ bonus_weight }})</p>
                 </div>
             </div>
             <div class="stats-card">
@@ -40,8 +40,9 @@
         </header>
 
         <div class="nav-tabs" style="display:flex; gap:20px; margin-bottom:20px;">
-            <a href="/?track=individual" style="padding:8px 16px; color:var(--text-secondary); text-decoration:none; border-bottom:2px solid transparent;">👤 个人独立作品 (必交)</a>
+            <a href="/?track=individual" style="padding:8px 16px; color:var(--text-secondary); text-decoration:none; border-bottom:2px solid transparent;">👤 个人独立作品</a>
             <a href="/?track=group" style="padding:8px 16px; color:var(--text-secondary); text-decoration:none; border-bottom:2px solid transparent;">👥 小组整合作品 (附加分)</a>
+            <a href="/?track=onsite" style="padding:8px 16px; color:var(--text-secondary); text-decoration:none; border-bottom:2px solid transparent;">🏫 现场考察白模</a>
             <a href="/students" style="padding:8px 16px; color:var(--accent); text-decoration:none; border-bottom:2px solid var(--accent);">📊 学生总成绩汇总</a>
         </div>
 
@@ -57,9 +58,9 @@
                             <th data-sort="name_asc" class="sortable">姓名 ↕</th>
                             <th>个人独立作品</th>
                             <th data-sort="ind_desc" class="sortable">个人分(100) ↕</th>
+                            <th data-sort="onsite_desc" class="sortable">现场考察(100) ↕</th>
                             <th>小组整合作品</th>
-                            <th data-sort="group_desc" class="sortable">小组分(100) ↕</th>
-                            <th data-sort="bonus_desc" class="sortable">折算附加分 ↕</th>
+                            <th data-sort="bonus_desc" class="sortable">小组附加分 ↕</th>
                             <th data-sort="final_desc" class="sortable active">期末总分 ↓</th>
                         </tr>
                     </thead>
@@ -107,8 +108,11 @@
                 const indLink = s.individual_work_id
                     ? `<a class="group-link" href="/detail/${encodeURIComponent(s.individual_work_id)}">${esc(s.project_name)}</a>`
                     : `<span style="color:#f85149;font-weight:600;">${esc(s.project_name)}</span>`;
+                const onsLink = s.onsite_work_id
+                    ? `<a class="group-link" href="/detail/${encodeURIComponent(s.onsite_work_id)}"><b>${Math.round(s.onsite_score || 0)}</b>${s.class_name ? ' <small>(' + esc(s.class_name) + ')</small>' : ''}</a>`
+                    : '<span style="color:var(--text-secondary);">未交</span>';
                 const grpLink = s.group_work_id
-                    ? `<a class="group-link" href="/detail/${encodeURIComponent(s.group_work_id)}">${esc(s.group_name)}</a>`
+                    ? `<a class="group-link" href="/detail/${encodeURIComponent(s.group_work_id)}">${esc(s.group_name)} (${Math.round(s.group_score || 0)})</a>`
                     : '<span style="color:var(--text-secondary);">未组队</span>';
                 const statusBadge = s.confirmed
                     ? '<span title="已确认" style="color:#2ea043;margin-left:4px;">✓</span>'
@@ -121,8 +125,8 @@
                     <td>${esc(s.student_name)}${aiTag}${statusBadge}</td>
                     <td>${indLink}</td>
                     <td><b>${Math.round(s.individual_score || 0)}</b></td>
+                    <td>${onsLink}</td>
                     <td>${grpLink}</td>
-                    <td>${s.group_work_id ? Math.round(s.group_score || 0) : '-'}</td>
                     <td style="color:#3fb950;">${s.bonus_score > 0 ? '+' + s.bonus_score : '0'}</td>
                     <td class="${getScoreClass(s.final_score)}">${s.final_score}</td>
                 </tr>`;
