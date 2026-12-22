@@ -6,6 +6,9 @@
 import os
 import subprocess
 import sys
+import threading
+from collections import deque
+from datetime import datetime
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -30,6 +33,36 @@ from tools.render_onsite_fbx import render_and_inspect_onsite
 
 app = Flask(__name__)
 app.config["JSON_AS_ASCII"] = False
+
+# 全局批处理任务状态（防止并发重复触发，支持 Web 端实时轮询进度与日志）
+_job_lock = threading.Lock()
+_job_state = {
+    "proc": None,
+    "running": False,
+    "track": "",
+    "mode": "",
+    "started_at": "",
+    "finished_at": "",
+    "returncode": None,
+    "logs": deque(maxlen=200),
+}
+
+
+def _stream_job_output(proc: subprocess.Popen):
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            text = line.rstrip("\r\n")
+            if text:
+                with _job_lock:
+                    _job_state["logs"].append(text)
+        proc.wait()
+    finally:
+        with _job_lock:
+            _job_state["running"] = False
+            _job_state["returncode"] = proc.returncode
+            _job_state["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            _job_state["proc"] = None
 
 
 def _is_path_allowed(target_path: str) -> bool:
@@ -106,6 +139,102 @@ def api_sync():
         return jsonify({"success": True, "synced_count": count})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/grading/start", methods=["POST"])
+def api_grading_start():
+    """在后台子进程启动批量 AI 评分或仅 FBX 出图/体检"""
+    payload = request.get_json(silent=True) or {}
+    track = str(payload.get("track", "all"))
+    if track not in ("all", "individual", "group", "onsite"):
+        return jsonify({"success": False, "error": f"无效的轨道参数: {track}"}), 400
+
+    mode = str(payload.get("mode", "grade"))
+    if mode not in ("grade", "inspect_only"):
+        return jsonify({"success": False, "error": f"无效的运行模式: {mode}"}), 400
+
+    regrade = bool(payload.get("regrade", False))
+    runner = settings.SCRIPTS_DIR / "run_3d_scoring.py"
+    if not runner.exists():
+        return jsonify({"success": False, "error": f"找不到评分入口脚本: {runner}"}), 500
+
+    cmd = [sys.executable, "-u", str(runner), "--track", track]
+    if mode == "inspect_only":
+        cmd.append("--inspect-only")
+    if regrade:
+        cmd.append("--regrade")
+
+    with _job_lock:
+        if _job_state["running"]:
+            return jsonify({"success": False, "error": "已有评分/体检任务正在运行中，请先等待完成或停止当前任务"}), 409
+
+        _job_state["logs"].clear()
+        _job_state["logs"].append(f"[WEB] 启动任务: {' '.join(cmd)}")
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(settings.PROJECT_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+        _job_state["proc"] = proc
+        _job_state["running"] = True
+        _job_state["track"] = track
+        _job_state["mode"] = mode
+        _job_state["started_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        _job_state["finished_at"] = ""
+        _job_state["returncode"] = None
+
+    threading.Thread(target=_stream_job_output, args=(proc,), daemon=True).start()
+    return jsonify({"success": True, "track": track, "mode": mode})
+
+
+@app.route("/api/grading/status")
+def api_grading_status():
+    """查询后台评分/体检任务状态、实时日志与当前轨道完成进度"""
+    track = request.args.get("track", "")
+    storage = get_storage()
+    works = storage.list_works(track=track if track in ("individual", "group", "onsite") else None)
+    total_count = len(works)
+    graded_count = sum(1 for w in works if w.get("graded"))
+    inspected_count = sum(1 for w in works if (w.get("fbx_metrics") or {}).get("status") == "ok")
+
+    with _job_lock:
+        return jsonify({
+            "success": True,
+            "running": _job_state["running"],
+            "track": _job_state["track"],
+            "mode": _job_state["mode"],
+            "started_at": _job_state["started_at"],
+            "finished_at": _job_state["finished_at"],
+            "returncode": _job_state["returncode"],
+            "logs": list(_job_state["logs"])[-80:],
+            "progress": {
+                "total": total_count,
+                "graded": graded_count,
+                "inspected": inspected_count,
+            },
+        })
+
+
+@app.route("/api/grading/stop", methods=["POST"])
+def api_grading_stop():
+    """温和终止正在运行的后台评分任务（已完成的进度已安全落库）"""
+    with _job_lock:
+        proc = _job_state.get("proc")
+        if not _job_state["running"] or proc is None:
+            return jsonify({"success": False, "error": "当前没有正在运行的任务"}), 400
+        _job_state["logs"].append("[WEB] 收到手动停止指令，正在终止子进程...")
+        try:
+            proc.terminate()
+        except Exception as e:
+            return jsonify({"success": False, "error": str(e)}), 500
+    return jsonify({"success": True})
 
 
 @app.route("/api/works")
