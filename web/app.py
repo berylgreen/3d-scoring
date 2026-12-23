@@ -39,12 +39,28 @@ app.config["JSON_AS_ASCII"] = False
 
 # 全局批处理任务状态（防止并发重复触发，支持 Web 端实时轮询进度与日志）
 _job_lock = threading.Lock()
-_max_export_lock = threading.Lock()
+_fbx_task_lock = threading.Lock()
+_fbx_task_state = {
+    "max_export_work_id": None,
+    "inspecting_work_ids": set(),
+}
 _track_sync_locks = {
     "individual": threading.Lock(),
     "group": threading.Lock(),
     "onsite": threading.Lock(),
 }
+
+
+def _get_work_fbx_task_status(work_id: str) -> dict:
+    with _fbx_task_lock:
+        export_wid = _fbx_task_state["max_export_work_id"]
+        inspecting = work_id in _fbx_task_state["inspecting_work_ids"]
+    return {
+        "exporting": export_wid == work_id,
+        "inspecting": inspecting,
+        "global_max_exporting": export_wid is not None,
+        "max_export_work_id": export_wid,
+    }
 _job_state = {
     "proc": None,
     "running": False,
@@ -398,6 +414,15 @@ def api_work_detail(work_id):
         "rubric": settings.RUBRIC.to_frontend_dict(),
         "document_html": docx_html,
         "media": media,
+        "task_status": _get_work_fbx_task_status(work_id),
+    })
+
+
+@app.route("/api/work/<path:work_id>/fbx-task-status")
+def api_work_fbx_task_status(work_id):
+    return jsonify({
+        "success": True,
+        "task_status": _get_work_fbx_task_status(work_id),
     })
 
 
@@ -424,12 +449,26 @@ def api_work_inspect_fbx(work_id):
     if not work:
         return jsonify({"success": False, "error": "Work not found"}), 404
 
-    if work["track"] == "onsite":
-        metrics = render_and_inspect_onsite(work.get("onsite_meta") or {})
-    else:
-        metrics = inspect_work_folder(work["folder_path"])
-    storage.save_fbx_metrics(work_id, metrics)
-    return jsonify({"success": True, "fbx_metrics": metrics})
+    with _fbx_task_lock:
+        if _fbx_task_state["max_export_work_id"] == work_id:
+            return jsonify({"success": False, "error": "当前作品正在执行 Max 导出 FBX，请等待完成后再体检"}), 409
+        if work_id in _fbx_task_state["inspecting_work_ids"]:
+            return jsonify({"success": False, "error": "当前作品正在体检中，请勿重复点击"}), 409
+        _fbx_task_state["inspecting_work_ids"].add(work_id)
+
+    payload = request.get_json(silent=True) or {}
+    enable_clean = bool(payload.get("enable_clean", True))
+
+    try:
+        if work["track"] == "onsite":
+            metrics = render_and_inspect_onsite(work.get("onsite_meta") or {}, enable_clean=enable_clean)
+        else:
+            metrics = inspect_work_folder(work["folder_path"])
+        storage.save_fbx_metrics(work_id, metrics)
+        return jsonify({"success": True, "fbx_metrics": metrics})
+    finally:
+        with _fbx_task_lock:
+            _fbx_task_state["inspecting_work_ids"].discard(work_id)
 
 
 @app.route("/api/work/<path:work_id>/export-fbx-from-max", methods=["POST"])
@@ -448,11 +487,16 @@ def api_work_export_fbx_from_max(work_id):
     if not max_file or not os.path.exists(max_file):
         return jsonify({"success": False, "error": "未找到可用的 .max 源文件（仅提交了其他格式或源文件缺失）"}), 400
 
-    if not _max_export_lock.acquire(blocking=False):
-        return jsonify({"success": False, "error": "已有 3ds Max 导出任务正在运行，请等待当前导出完成后重试"}), 409
+    with _fbx_task_lock:
+        if _fbx_task_state["max_export_work_id"] is not None:
+            return jsonify({"success": False, "error": "已有 3ds Max 导出任务正在运行，请等待当前导出完成后重试"}), 409
+        if work_id in _fbx_task_state["inspecting_work_ids"]:
+            return jsonify({"success": False, "error": "当前作品正在体检中，请等待体检完成后再导出"}), 409
+        _fbx_task_state["max_export_work_id"] = work_id
 
     payload = request.get_json(silent=True) or {}
     auto_inspect = bool(payload.get("auto_inspect", True))
+    enable_clean = bool(payload.get("enable_clean", True))
 
     try:
         export_res = export_fbx_from_max(max_file=max_file, timeout_sec=240)
@@ -479,7 +523,7 @@ def api_work_export_fbx_from_max(work_id):
         metrics = work.get("fbx_metrics")
         if auto_inspect:
             if work["track"] == "onsite":
-                metrics = render_and_inspect_onsite(onsite_meta, allow_max_reexport=False)
+                metrics = render_and_inspect_onsite(onsite_meta, allow_max_reexport=False, enable_clean=enable_clean)
             else:
                 metrics = inspect_work_folder(work["folder_path"])
             if metrics and metrics.get("status") == "ok" and export_res.get("turbo_count", 0) > 0:
@@ -496,7 +540,9 @@ def api_work_export_fbx_from_max(work_id):
             "fbx_metrics": metrics,
         })
     finally:
-        _max_export_lock.release()
+        with _fbx_task_lock:
+            if _fbx_task_state["max_export_work_id"] == work_id:
+                _fbx_task_state["max_export_work_id"] = None
 
 
 @app.route("/api/work/<path:work_id>/regrade", methods=["POST"])
@@ -511,7 +557,7 @@ def api_work_regrade(work_id):
     grader_script = settings.BATCH_GRADER_DIR / "grader_app.py"
     try:
         proc = subprocess.run(
-            [sys.executable, str(grader_script), "--work-id", work_id],
+            [sys.executable, str(grader_script), "--track", work["track"], "--work-id", work_id],
             cwd=str(settings.SCRIPTS_DIR),
             capture_output=True,
             text=True,

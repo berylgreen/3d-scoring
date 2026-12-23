@@ -19,7 +19,7 @@
                 </div>
             </div>
             <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-                <button class="btn btn-secondary btn-sm" id="syncBtn" onclick="syncDisk()">🔄 同步目录</button>
+                <button class="btn btn-secondary btn-sm" id="syncBtn" onclick="syncDisk()" title="重新扫描磁盘目录，将新增/更新的作品入库并解压现场考察压缩包（不覆盖已有评分）">🔄 刷新作品库</button>
                 <button class="btn btn-secondary btn-sm" id="inspectBatchBtn" onclick="startGradingJob('inspect_only')" title="仅运行 Blender 白模出图与 FBX 体检，不调用大模型">📐 仅出图/体检</button>
                 <button class="btn btn-primary btn-sm" id="startAiBtn" style="background-color:#8b5cf6;" onclick="startGradingJob('grade')" title="对当前轨道未评分作品启动 AI 批量评分（断点续跑）">🤖 开始 AI 评分</button>
                 <div class="stats-card">
@@ -108,6 +108,27 @@
         let allWorks = [];
         let jobPollTimer = null;
         let lastProgressKey = null;
+        let isStartingJob = false;
+
+        function setJobButtonsState(running, mode = '') {
+            const startBtn = document.getElementById('startAiBtn');
+            const inspectBtn = document.getElementById('inspectBatchBtn');
+            if (!startBtn || !inspectBtn) return;
+
+            startBtn.disabled = running;
+            inspectBtn.disabled = running;
+            if (running) {
+                startBtn.setAttribute('aria-busy', 'true');
+                inspectBtn.setAttribute('aria-busy', 'true');
+                inspectBtn.innerText = mode === 'inspect_only' ? '📐 出图/体检中...' : '📐 仅出图/体检';
+                startBtn.innerText = mode === 'grade' ? '🤖 AI 评分中...' : '🤖 开始 AI 评分';
+            } else {
+                startBtn.removeAttribute('aria-busy');
+                inspectBtn.removeAttribute('aria-busy');
+                inspectBtn.innerText = '📐 仅出图/体检';
+                startBtn.innerText = '🤖 开始 AI 评分';
+            }
+        }
 
         function esc(str) {
             return String(str ?? '')
@@ -119,23 +140,38 @@
         }
 
         async function startGradingJob(mode) {
+            if (isStartingJob) return;
+            const startBtn = document.getElementById('startAiBtn');
+            const inspectBtn = document.getElementById('inspectBatchBtn');
+            if (startBtn?.disabled || inspectBtn?.disabled) return;
+
             const trackNames = { individual: '个人独立作品', group: '小组整合作品', onsite: '现场考察白模' };
             const label = trackNames[CURRENT_TRACK] || CURRENT_TRACK;
             const actionName = mode === 'inspect_only' ? '批量出图 / FBX 几何体检' : 'AI 自动批量评分（断点续跑，跳过已评作品）';
             if (!confirm(`确定要对【${label}】启动「${actionName}」吗？`)) return;
 
-            const res = await fetch('/api/grading/start', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ track: CURRENT_TRACK, mode, regrade: false }),
-            });
-            const data = await res.json();
-            if (!data.success) {
-                alert('启动失败: ' + (data.error || '未知错误'));
-                return;
+            isStartingJob = true;
+            setJobButtonsState(true, mode);
+            try {
+                const res = await fetch('/api/grading/start', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ track: CURRENT_TRACK, mode, regrade: false }),
+                });
+                const data = await res.json();
+                if (!data.success) {
+                    alert('启动失败: ' + (data.error || '未知错误'));
+                    await pollJobStatus();
+                    return;
+                }
+                document.getElementById('jobPanel').classList.remove('hidden');
+                startPollingJobStatus();
+            } catch (err) {
+                alert('启动失败: ' + (err?.message || '网络错误'));
+                await pollJobStatus();
+            } finally {
+                isStartingJob = false;
             }
-            document.getElementById('jobPanel').classList.remove('hidden');
-            startPollingJobStatus();
         }
 
         async function stopGradingJob() {
@@ -171,8 +207,9 @@
                     panel.classList.remove('hidden');
                 }
 
-                startBtn.disabled = data.running;
-                inspectBtn.disabled = data.running;
+                if (!isStartingJob) {
+                    setJobButtonsState(data.running, data.mode);
+                }
                 stopBtn.classList.toggle('hidden', !data.running);
                 closeBtn.classList.toggle('hidden', data.running);
 
@@ -215,18 +252,18 @@
         async function syncDisk() {
             const btn = document.getElementById('syncBtn');
             btn.disabled = true;
-            btn.innerText = '同步中...';
+            btn.innerText = '刷新中...';
             try {
                 const res = await fetch('/api/sync', { method: 'POST' });
                 const data = await res.json();
                 if (data.success) {
                     await loadWorks();
                 } else {
-                    alert('同步失败: ' + (data.error || '未知错误'));
+                    alert('刷新作品库失败: ' + (data.error || '未知错误'));
                 }
             } finally {
                 btn.disabled = false;
-                btn.innerText = '🔄 同步目录';
+                btn.innerText = '🔄 刷新作品库';
             }
         }
 

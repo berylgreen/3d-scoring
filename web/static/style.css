@@ -506,10 +506,11 @@ body {
 }
 
 .group-comments {
-    margin-top: 30px;
+    margin: 14px 0;
     background: rgba(255, 255, 255, 0.05);
-    padding: 20px;
-    border-radius: 8px;
+    padding: 16px;
+    border-radius: 10px;
+    border: 1px solid var(--border-color);
 }
 
 .group-comments h3 {
@@ -642,7 +643,14 @@ body {
     font-weight: 600;
     font-family: inherit;
     font-size: 0.9rem;
-    transition: background 0.2s;
+    transition: background 0.2s, opacity 0.2s;
+}
+
+.btn:disabled,
+.btn[aria-busy="true"] {
+    opacity: 0.5;
+    cursor: not-allowed;
+    filter: grayscale(20%);
 }
 
 .btn-primary {
@@ -650,7 +658,7 @@ body {
     color: #0d1117;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
     background: var(--accent-hover);
 }
 
@@ -659,7 +667,7 @@ body {
     color: #fff;
 }
 
-.btn-success:hover {
+.btn-success:hover:not(:disabled) {
     filter: brightness(1.1);
 }
 
@@ -668,7 +676,7 @@ body {
     color: var(--text-primary);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
     background: #424a54;
 }
 
@@ -678,7 +686,7 @@ body {
     color: var(--text-primary);
 }
 
-.btn-nav:hover {
+.btn-nav:hover:not(:disabled) {
     background: var(--card-bg);
     border-color: var(--accent);
 }

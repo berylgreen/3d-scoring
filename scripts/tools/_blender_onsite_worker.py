@@ -18,6 +18,17 @@ from mathutils import Vector
 MARKER = "__ONSITE_RENDER_JSON__:"
 
 
+def _import_fbx(filepath: str):
+    """优先使用 Blender 5.x 原生 C++ ufbx 导入器（修复 3ds Max Group+Mirror 负缩放错位 Bug），旧版自动回退"""
+    if hasattr(bpy.ops.wm, "fbx_import"):
+        try:
+            bpy.ops.wm.fbx_import(filepath=filepath)
+            return
+        except Exception:
+            pass
+    bpy.ops.import_scene.fbx(filepath=filepath)
+
+
 def _clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
@@ -118,13 +129,17 @@ def _detect_and_hide_outliers(mesh_objs):
         p95 = sorted_d[min(len(sorted_d) - 1, int(len(sorted_d) * 0.95))]
         core_radius = max(p80, 1e-4)
 
-        # 主体核心区内最大对象尺寸（用于区分远方迷你高面小件 vs 真正大建筑）
-        core_objs = [x for x in dists if x[1] <= p50 * 2.5]
+        # 主体核心区内最大对象尺寸（用于区分远方迷你高面小件 vs 真正大建筑，并保护地台/建筑本体范围内的正常构件）
+        core_objs = [x for x in dists if x[1] <= max(p50 * 2.5, core_radius * 1.1)]
         body_max_dim = max((x[3] for x in core_objs), default=1.0)
 
+        # 物理距离护栏：距主体中心未超过主体最大建筑/地台尺寸 1.5 倍的构件，绝不视为远方孤立杂物（防止误杀地台边缘栅栏/门窗）
+        min_outlier_dist = body_max_dim * 1.5
         gap_threshold = max(core_radius * 2.0, p95 * 1.5)
         candidates = []
         for obj, d, npoly, max_dim in dists:
+            if d <= min_outlier_dist:
+                continue
             is_far = (d > p50 * 5.0) or (d > core_radius * 2.8) or (d > gap_threshold)
             if not is_far:
                 continue
@@ -378,6 +393,7 @@ def main():
     final_fbx = args[0] if len(args) > 0 else ""
     draft_fbx = args[1] if len(args) > 1 else ""
     renders_dir = args[2] if len(args) > 2 else ""
+    enable_clean = (args[3].strip().lower() not in ("0", "false", "no", "off")) if len(args) > 3 else True
 
     os.makedirs(renders_dir, exist_ok=True)
     result = {"status": "error", "renders": {}}
@@ -390,7 +406,7 @@ def main():
 
         _clear_scene()
         _setup_workbench_render(res=1024)
-        bpy.ops.import_scene.fbx(filepath=final_fbx)
+        _import_fbx(final_fbx)
         removed_lights = _remove_imported_lights_and_cameras()
 
         mesh_objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
@@ -399,16 +415,21 @@ def main():
             return
 
         final_metrics, center, radius = _collect_mesh_metrics(mesh_objs)
-        # 1) 先过滤坐标爆炸与孤立远距离物体，重新计算有效包围盒
-        hidden_outliers = _detect_and_hide_outliers(mesh_objs)
-        visible_meshes = [o for o in mesh_objs if not o.hide_render]
-        if hidden_outliers and visible_meshes:
-            _, center, radius = _collect_mesh_metrics(visible_meshes)
-        # 2) 再基于干净包围盒尺度检测并隐藏垂直参考图底板
-        hidden_ref_planes = _detect_and_hide_ref_planes(visible_meshes or mesh_objs, scene_radius=radius)
-        visible_meshes = [o for o in mesh_objs if not o.hide_render]
-        if hidden_ref_planes and visible_meshes:
-            _, center, radius = _collect_mesh_metrics(visible_meshes)
+        hidden_outliers = []
+        hidden_ref_planes = []
+        visible_meshes = mesh_objs
+        if enable_clean:
+            # 1) 先过滤坐标爆炸与孤立远距离物体，重新计算有效包围盒
+            hidden_outliers = _detect_and_hide_outliers(mesh_objs)
+            visible_meshes = [o for o in mesh_objs if not o.hide_render]
+            if hidden_outliers and visible_meshes:
+                _, center, radius = _collect_mesh_metrics(visible_meshes)
+            # 2) 再基于干净包围盒尺度检测并隐藏垂直参考图底板
+            hidden_ref_planes = _detect_and_hide_ref_planes(visible_meshes or mesh_objs, scene_radius=radius)
+            visible_meshes = [o for o in mesh_objs if not o.hide_render]
+            if hidden_ref_planes and visible_meshes:
+                _, center, radius = _collect_mesh_metrics(visible_meshes)
+        final_metrics["cleanup_enabled"] = enable_clean
         final_metrics["hidden_outliers"] = hidden_outliers
         final_metrics["hidden_ref_planes"] = hidden_ref_planes
         if removed_lights:
@@ -449,19 +470,21 @@ def main():
             try:
                 _clear_scene()
                 _setup_workbench_render(res=768)
-                bpy.ops.import_scene.fbx(filepath=draft_fbx)
+                _import_fbx(draft_fbx)
                 _remove_imported_lights_and_cameras()
                 d_meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
                 if d_meshes:
                     draft_metrics, d_center, d_radius = _collect_mesh_metrics(d_meshes)
-                    d_outliers = _detect_and_hide_outliers(d_meshes)
-                    d_visible = [o for o in d_meshes if not o.hide_render]
-                    if d_outliers and d_visible:
-                        _, d_center, d_radius = _collect_mesh_metrics(d_visible)
-                    d_hidden = _detect_and_hide_ref_planes(d_visible or d_meshes, scene_radius=d_radius)
-                    d_visible = [o for o in d_meshes if not o.hide_render]
-                    if d_hidden and d_visible:
-                        _, d_center, d_radius = _collect_mesh_metrics(d_visible)
+                    d_visible = d_meshes
+                    if enable_clean:
+                        d_outliers = _detect_and_hide_outliers(d_meshes)
+                        d_visible = [o for o in d_meshes if not o.hide_render]
+                        if d_outliers and d_visible:
+                            _, d_center, d_radius = _collect_mesh_metrics(d_visible)
+                        d_hidden = _detect_and_hide_ref_planes(d_visible or d_meshes, scene_radius=d_radius)
+                        d_visible = [o for o in d_meshes if not o.hide_render]
+                        if d_hidden and d_visible:
+                            _, d_center, d_radius = _collect_mesh_metrics(d_visible)
                     _assign_clay_materials(d_visible or d_meshes)
                     d_cam = _create_camera(d_center, d_radius)
                     draft_out = os.path.join(renders_dir, "5_初稿对比白模.png")

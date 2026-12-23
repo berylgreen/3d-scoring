@@ -264,7 +264,8 @@ class DualTrackEvaluator:
         metrics = work.get("fbx_metrics")
         renders_dir = onsite_meta.get("renders_dir", "")
         missing_fourth_view = bool(renders_dir) and not os.path.exists(os.path.join(renders_dir, "6_终稿另一侧视角白模.png"))
-        if not self.skip_fbx and (clear_teacher_override or missing_fourth_view or not metrics or metrics.get("status") != "ok"):
+        # 单作品 AI 重评复用已有体检与渲染图，仅在缺失/异常/缺视角时才补跑 Blender
+        if not self.skip_fbx and (missing_fourth_view or not metrics or metrics.get("status") != "ok"):
             logger.info(f"  [现场出图与体检] Blender 正在渲染 {work['folder_name']} ...")
             metrics = render_and_inspect_onsite(onsite_meta)
             self.storage.save_fbx_metrics(work["work_id"], metrics)
@@ -349,16 +350,20 @@ def run_batch(
         tracks = ["individual", "group"] + (["onsite"] if settings.RUBRIC.has_onsite_track else [])
     else:
         tracks = [track]
-    synced = sync_disk_to_db(tracks=tracks)
-    logger.info(f"已同步磁盘作品入库: {synced} 个")
 
     storage = get_storage()
     if work_id:
         target = storage.get_work(work_id)
         if not target:
+            synced = sync_disk_to_db(tracks=tracks)
+            logger.info(f"数据库中未命中 {work_id}，已回退同步磁盘作品入库: {synced} 个")
+            target = storage.get_work(work_id)
+        if not target:
             raise ValueError(f"数据库中未找到 work_id={work_id}")
         todo = [target]
     else:
+        synced = sync_disk_to_db(tracks=tracks)
+        logger.info(f"已同步磁盘作品入库: {synced} 个")
         all_works = []
         for t in tracks:
             all_works.extend(storage.list_works(track=t))

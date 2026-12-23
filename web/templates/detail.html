@@ -76,18 +76,27 @@
 
             <!-- FBX 客观几何体检卡片 -->
             <div class="fbx-card" id="fbxCard">
-                <h4>
-                    <span>📐 FBX 几何体检</span>
-                    <span style="display:inline-flex; gap:6px; align-items:center;">
-                        <button class="btn btn-secondary btn-sm" id="exportMaxFbxBtn" onclick="exportFbxFromMax()" title="调用 3ds Max 脚本从 .max 源文件导出四边面 FBX 并自动重新体检">Max导出FBX</button>
-                        <button class="btn btn-secondary btn-sm" id="inspectFbxBtn" onclick="inspectFbx()">重新体检</button>
-                    </span>
+                <h4 style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+                    <span style="white-space:nowrap;">📐 FBX 几何体检</span>
+                    <label style="display:inline-flex; align-items:center; gap:5px; font-size:0.8rem; font-weight:normal; color:var(--text-secondary); cursor:pointer; user-select:none; white-space:nowrap;" title="开启时自动隐藏残留参考底板与远距离离群物体；取消勾选后点「重新体检」可渲染未经清洗的原图">
+                        <input type="checkbox" id="enableCleanCheckbox" checked style="margin:0;"> 自动清洗
+                    </label>
                 </h4>
+                <div style="display:flex; gap:8px; margin-bottom:10px;">
+                    <button class="btn btn-secondary btn-sm" id="exportMaxFbxBtn" onclick="exportFbxFromMax()" style="flex:1; white-space:nowrap;" title="调用 3ds Max 脚本从 .max 源文件导出四边面 FBX 并自动重新体检">Max导出FBX</button>
+                    <button class="btn btn-secondary btn-sm" id="inspectFbxBtn" onclick="inspectFbx()" style="flex:1; white-space:nowrap;">重新体检</button>
+                </div>
                 <div id="fbxBody">加载中...</div>
             </div>
 
             <!-- 动态维度打分区 -->
             <div class="score-breakdown" id="scoreDimensions"></div>
+
+            <!-- 综合评语 -->
+            <div class="group-comments">
+                <h3>综合评语</h3>
+                <textarea id="commentsInput" class="edit-input" rows="6"></textarea>
+            </div>
 
             <!-- AI 工具使用声明 -->
             <div class="fbx-card">
@@ -107,11 +116,6 @@
                 <button id="openFolderBtn" class="btn btn-secondary sidebar-action-btn hidden" onclick="openFolder()">
                     📂 打开作品文件夹
                 </button>
-            </div>
-
-            <div class="group-comments">
-                <h3>综合评语</h3>
-                <textarea id="commentsInput" class="edit-input" rows="6"></textarea>
             </div>
         </div>
 
@@ -176,6 +180,8 @@
         let hasUnsavedChanges = false;
         let allWorkIds = [];
         let currentWorkIdx = 0;
+        let isFbxTaskRunning = false;
+        let fbxTaskPollTimer = null;
 
         // 灯箱状态
         let galleryUrls = [];
@@ -279,7 +285,14 @@
             const growthHtml = metrics.draft_status === 'ok'
                 ? `<div style="margin-top:4px;color:#58a6ff;font-size:0.8rem;">初稿→终稿演进: ${(metrics.draft_poly_count || 0).toLocaleString()} 面 → ${(metrics.poly_count || 0).toLocaleString()} 面 (${metrics.poly_growth >= 0 ? '+' : ''}${metrics.poly_growth})</div>`
                 : (TRACK === 'onsite' ? `<div style="margin-top:4px;color:#f0883e;font-size:0.8rem;">初稿状态: ${esc(metrics.draft_status || '未提交')}</div>` : '');
+            const cleanCheckbox = document.getElementById('enableCleanCheckbox');
+            if (cleanCheckbox && typeof metrics.cleanup_enabled === 'boolean') {
+                cleanCheckbox.checked = metrics.cleanup_enabled;
+            }
             const cleanNotes = [];
+            if (metrics.cleanup_enabled === false) {
+                cleanNotes.push('当前为未清洗原图模式（保留全部原始参考底板与离群物体）');
+            }
             if (metrics.hidden_outliers && metrics.hidden_outliers.length) {
                 cleanNotes.push(`已隐藏离群物体: ${esc(metrics.hidden_outliers.slice(0, 6).join(', '))}`);
             }
@@ -338,6 +351,7 @@
             updateSaveButton();
 
             renderFbxMetrics(w.fbx_metrics);
+            syncFbxTaskStatus(payload.task_status);
 
             // 动态渲染维度打分条
             const scores = w.scores || {};
@@ -591,73 +605,177 @@
             });
         }
 
-        async function inspectFbx() {
-            const btn = document.getElementById('inspectFbxBtn');
+        function applyFbxButtonsState(taskStatus) {
             const exportBtn = document.getElementById('exportMaxFbxBtn');
-            btn.disabled = true;
-            if (exportBtn) exportBtn.disabled = true;
-            btn.innerText = '体检中...';
+            const inspectBtn = document.getElementById('inspectFbxBtn');
+            if (!exportBtn || !inspectBtn) return;
+
+            const exporting = !!taskStatus?.exporting;
+            const inspecting = !!taskStatus?.inspecting;
+            const globalMaxExporting = !!taskStatus?.global_max_exporting;
+
+            if (exporting) {
+                exportBtn.disabled = true;
+                inspectBtn.disabled = true;
+                exportBtn.setAttribute('aria-busy', 'true');
+                inspectBtn.setAttribute('aria-busy', 'true');
+                exportBtn.innerText = 'Max导出中...';
+                inspectBtn.innerText = '重新体检';
+            } else if (inspecting) {
+                exportBtn.disabled = true;
+                inspectBtn.disabled = true;
+                exportBtn.setAttribute('aria-busy', 'true');
+                inspectBtn.setAttribute('aria-busy', 'true');
+                exportBtn.innerText = 'Max导出FBX';
+                inspectBtn.innerText = '体检中...';
+            } else if (globalMaxExporting) {
+                exportBtn.disabled = true;
+                inspectBtn.disabled = false;
+                exportBtn.setAttribute('aria-busy', 'true');
+                inspectBtn.removeAttribute('aria-busy');
+                exportBtn.innerText = 'Max占用中...';
+                inspectBtn.innerText = '重新体检';
+            } else {
+                exportBtn.disabled = false;
+                inspectBtn.disabled = false;
+                exportBtn.removeAttribute('aria-busy');
+                inspectBtn.removeAttribute('aria-busy');
+                exportBtn.innerText = 'Max导出FBX';
+                inspectBtn.innerText = '重新体检';
+            }
+        }
+
+        function stopFbxTaskPolling() {
+            if (fbxTaskPollTimer) {
+                clearInterval(fbxTaskPollTimer);
+                fbxTaskPollTimer = null;
+            }
+        }
+
+        async function refreshFbxMediaAndMetrics() {
+            const detailRes = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}?v=${Date.now()}`);
+            if (!detailRes.ok) return;
+            const detailData = await detailRes.json();
+            if (detailData?.work) {
+                renderFbxMetrics(detailData.work.fbx_metrics);
+            }
+            if (detailData?.media) {
+                if (detailData.media.effect_images) {
+                    renderEffectImages(detailData.media.effect_images, Date.now().toString());
+                }
+                if (detailData.media.fbx_files) {
+                    renderFbx3dToolbar(detailData.media.fbx_files);
+                }
+            }
+        }
+
+        function syncFbxTaskStatus(taskStatus) {
+            if (isFbxTaskRunning) return;
+            const busy = !!(taskStatus?.exporting || taskStatus?.inspecting || taskStatus?.global_max_exporting);
+            applyFbxButtonsState(taskStatus || {});
+            if (busy) {
+                startFbxTaskPolling(!!(taskStatus?.exporting || taskStatus?.inspecting));
+            } else {
+                stopFbxTaskPolling();
+            }
+        }
+
+        function startFbxTaskPolling(needRefreshOnDone = false) {
+            if (fbxTaskPollTimer) return;
+            let shouldRefresh = needRefreshOnDone;
+            fbxTaskPollTimer = setInterval(async () => {
+                if (isFbxTaskRunning) return;
+                try {
+                    const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/fbx-task-status`);
+                    if (!res.ok) return;
+                    const data = await res.json();
+                    const st = data.task_status || {};
+                    if (st.exporting || st.inspecting) shouldRefresh = true;
+                    applyFbxButtonsState(st);
+                    if (!st.exporting && !st.inspecting && !st.global_max_exporting) {
+                        stopFbxTaskPolling();
+                        if (shouldRefresh) {
+                            await refreshFbxMediaAndMetrics();
+                        }
+                    }
+                } catch (e) {
+                    console.error(e);
+                }
+            }, 2000);
+        }
+
+        async function syncFbxStatusAfterRequest() {
             try {
-                const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/inspect-fbx`, { method: 'POST' });
+                const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/fbx-task-status`);
+                if (res.ok) {
+                    const data = await res.json();
+                    syncFbxTaskStatus(data.task_status || {});
+                    return;
+                }
+            } catch (e) {
+                console.error(e);
+            }
+            applyFbxButtonsState({});
+        }
+
+        async function inspectFbx() {
+            if (isFbxTaskRunning) return;
+            const btn = document.getElementById('inspectFbxBtn');
+            if (!btn || btn.disabled) return;
+
+            isFbxTaskRunning = true;
+            stopFbxTaskPolling();
+            applyFbxButtonsState({ inspecting: true });
+            try {
+                const enableClean = document.getElementById('enableCleanCheckbox')?.checked ?? true;
+                const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/inspect-fbx`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enable_clean: enableClean }),
+                });
                 const data = await res.json();
                 if (data.success) {
                     renderFbxMetrics(data.fbx_metrics);
-                    // 重新拉取最新视图槽位并附加时间戳破除浏览器图片缓存
-                    const detailRes = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}`);
-                    const detailData = await detailRes.json();
-                    if (detailData && detailData.media) {
-                        if (detailData.media.effect_images) {
-                            renderEffectImages(detailData.media.effect_images, Date.now().toString());
-                        }
-                        if (detailData.media.fbx_files) {
-                            renderFbx3dToolbar(detailData.media.fbx_files);
-                        }
-                    }
+                    await refreshFbxMediaAndMetrics();
                 } else {
                     alert('体检失败: ' + (data.error || '未知错误'));
                 }
+            } catch (err) {
+                alert('体检请求异常: ' + (err?.message || '网络错误'));
             } finally {
-                btn.disabled = false;
-                if (exportBtn) exportBtn.disabled = false;
-                btn.innerText = '重新体检';
+                isFbxTaskRunning = false;
+                await syncFbxStatusAfterRequest();
             }
         }
 
         async function exportFbxFromMax() {
+            if (isFbxTaskRunning) return;
             const exportBtn = document.getElementById('exportMaxFbxBtn');
-            const inspectBtn = document.getElementById('inspectFbxBtn');
-            exportBtn.disabled = true;
-            if (inspectBtn) inspectBtn.disabled = true;
-            exportBtn.innerText = 'Max导出中...';
+            if (!exportBtn || exportBtn.disabled) return;
+
+            isFbxTaskRunning = true;
+            stopFbxTaskPolling();
+            applyFbxButtonsState({ exporting: true });
             try {
+                const enableClean = document.getElementById('enableCleanCheckbox')?.checked ?? true;
                 const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/export-fbx-from-max`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ auto_inspect: true }),
+                    body: JSON.stringify({ auto_inspect: true, enable_clean: enableClean }),
                 });
                 const data = await res.json();
                 if (data.success) {
                     localStorage.setItem('data_version', Date.now().toString());
                     renderFbxMetrics(data.fbx_metrics);
-                    const detailRes = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}`);
-                    const detailData = await detailRes.json();
-                    if (detailData && detailData.media) {
-                        if (detailData.media.effect_images) {
-                            renderEffectImages(detailData.media.effect_images, Date.now().toString());
-                        }
-                        if (detailData.media.fbx_files) {
-                            renderFbx3dToolbar(detailData.media.fbx_files);
-                        }
-                    }
+                    await refreshFbxMediaAndMetrics();
                 } else {
                     alert('从 Max 导出 FBX 失败: ' + (data.error || '未知错误'));
                 }
             } catch (err) {
                 alert('从 Max 导出 FBX 请求异常: ' + (err?.message || '网络错误'));
             } finally {
-                exportBtn.disabled = false;
-                if (inspectBtn) inspectBtn.disabled = false;
-                exportBtn.innerText = 'Max导出FBX';
+                isFbxTaskRunning = false;
+                await syncFbxStatusAfterRequest();
             }
         }
 

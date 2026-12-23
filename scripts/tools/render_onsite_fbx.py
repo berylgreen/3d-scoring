@@ -30,7 +30,13 @@ WORKER_SCRIPT = SCRIPT_DIR / "_blender_onsite_worker.py"
 MARKER = "__ONSITE_RENDER_JSON__:"
 
 
-def _run_blender_onsite(final_fbx: str, draft_fbx: str, renders_dir: str, timeout_sec: int = 120) -> Dict[str, Any]:
+def _run_blender_onsite(
+    final_fbx: str,
+    draft_fbx: str,
+    renders_dir: str,
+    timeout_sec: int = 120,
+    enable_clean: bool = True,
+) -> Dict[str, Any]:
     """底层调用 Blender 5.3 执行单次现场考察出图与几何体检"""
     blender_exe = settings.BLENDER_EXE
     if not blender_exe or not os.path.exists(blender_exe):
@@ -46,6 +52,7 @@ def _run_blender_onsite(final_fbx: str, draft_fbx: str, renders_dir: str, timeou
         final_fbx,
         draft_fbx or "",
         renders_dir,
+        "1" if enable_clean else "0",
     ]
     try:
         proc = subprocess.run(
@@ -70,6 +77,7 @@ def render_and_inspect_onsite(
     onsite_meta: Dict[str, Any],
     timeout_sec: int = 120,
     allow_max_reexport: bool = True,
+    enable_clean: bool = True,
 ) -> Dict[str, Any]:
     """
     调用 Blender 5.3 为单个学生的现场考察作品生成白模/线框多视角图并返回几何+演进指标。
@@ -111,7 +119,7 @@ def render_and_inspect_onsite(
     if not final_fbx or not os.path.exists(final_fbx):
         return {"status": "missing", "poly_count": 0, "error": "未找到终稿 .fbx 文件（仅交了 .max 或命名缺失）"}
 
-    metrics = _run_blender_onsite(final_fbx, draft_fbx, renders_dir, timeout_sec=timeout_sec)
+    metrics = _run_blender_onsite(final_fbx, draft_fbx, renders_dir, timeout_sec=timeout_sec, enable_clean=enable_clean)
     if metrics.get("status") == "ok" and turbosmooth_replaced:
         metrics["turbosmooth_replaced"] = True
 
@@ -135,7 +143,7 @@ def render_and_inspect_onsite(
                 f"  [TurboSmooth替换] 已将 {reexp.get('turbo_count', '?')} 处 TurboSmooth 替换为 OpenSubdiv，"
                 f"重新执行 Blender 体检与出图..."
             )
-            new_metrics = _run_blender_onsite(reexp["out_fbx"], draft_fbx, renders_dir, timeout_sec=timeout_sec)
+            new_metrics = _run_blender_onsite(reexp["out_fbx"], draft_fbx, renders_dir, timeout_sec=timeout_sec, enable_clean=enable_clean)
             if new_metrics.get("status") == "ok":
                 new_metrics["turbosmooth_replaced"] = True
                 new_metrics["turbosmooth_count"] = reexp.get("turbo_count", 0)
