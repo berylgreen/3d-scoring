@@ -36,19 +36,75 @@ from tools.render_onsite_fbx import render_and_inspect_onsite
 
 app = Flask(__name__)
 app.config["JSON_AS_ASCII"] = False
+app.config["TEMPLATES_AUTO_RELOAD"] = True
 
 # 全局批处理任务状态（防止并发重复触发，支持 Web 端实时轮询进度与日志）
 _job_lock = threading.Lock()
+_dialog_lock = threading.Lock()
 _fbx_task_lock = threading.Lock()
 _fbx_task_state = {
     "max_export_work_id": None,
     "inspecting_work_ids": set(),
+}
+_regrade_task_lock = threading.Lock()
+_regrade_task_state = {
+    "seq": 0,
+    "tasks": {},
 }
 _track_sync_locks = {
     "individual": threading.Lock(),
     "group": threading.Lock(),
     "onsite": threading.Lock(),
 }
+
+
+def _get_work_regrade_status(work_id: str) -> dict:
+    with _regrade_task_lock:
+        task = _regrade_task_state["tasks"].get(work_id)
+        if not task:
+            return {
+                "running": False,
+                "status": "idle",
+                "started_at": "",
+                "finished_at": "",
+                "error": "",
+                "seq": 0,
+            }
+        return dict(task)
+
+
+def _run_regrade_worker(work_id: str, track: str, seq: int) -> None:
+    grader_script = settings.BATCH_GRADER_DIR / "grader_app.py"
+    status = "failed"
+    error = ""
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(grader_script), "--track", track, "--work-id", work_id],
+            cwd=str(settings.SCRIPTS_DIR),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+        )
+        if proc.returncode == 0:
+            status = "success"
+        else:
+            detail = (proc.stderr or proc.stdout or "").strip()[-400:]
+            error = f"重评脚本退出异常 (code={proc.returncode}): {detail}"
+    except subprocess.TimeoutExpired:
+        error = "AI 重评超时 (300s)"
+    except Exception as e:
+        error = str(e)
+    finally:
+        finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with _regrade_task_lock:
+            cur = _regrade_task_state["tasks"].get(work_id)
+            if cur and cur.get("seq") == seq:
+                cur["running"] = False
+                cur["status"] = status
+                cur["finished_at"] = finished_at
+                cur["error"] = error
 
 
 def _get_work_fbx_task_status(work_id: str) -> dict:
@@ -155,6 +211,144 @@ def detail(work_id):
 @app.route("/api/rubric")
 def api_rubric():
     return jsonify({"success": True, "data": settings.RUBRIC.to_frontend_dict()})
+
+
+def _pick_local_path(kind: str, initial: str = "", title: str = "") -> str:
+    """调用本机 Tk 文件/目录选择对话框（仅限本机桌面 Web 控制台）"""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    with _dialog_lock:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+
+        initial_dir = str(settings.PROJECT_ROOT)
+        if initial:
+            cand = Path(initial)
+            if cand.is_dir():
+                initial_dir = str(cand)
+            elif cand.parent.is_dir():
+                initial_dir = str(cand.parent)
+
+        try:
+            if kind == "dir":
+                selected = filedialog.askdirectory(
+                    parent=root,
+                    title=title or "选择目录",
+                    initialdir=initial_dir,
+                )
+            else:
+                selected = filedialog.askopenfilename(
+                    parent=root,
+                    title=title or "选择可执行文件",
+                    initialdir=initial_dir,
+                    filetypes=[
+                        ("可执行程序", "*.exe"),
+                        ("所有文件", "*.*"),
+                    ],
+                )
+        finally:
+            root.destroy()
+        return selected or ""
+
+
+@app.route("/api/config", methods=["GET", "POST"])
+def api_config():
+    if request.method == "GET":
+        return jsonify({
+            "success": True,
+            "config": settings.to_editable_dict(),
+            "rubric_profiles": settings.list_rubric_profiles(),
+        })
+
+    with _job_lock:
+        if _job_state["running"]:
+            return jsonify({"success": False, "error": "后台评分/出图任务正在运行，请先停止任务再修改配置"}), 409
+
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "无效的请求体"}), 400
+
+    # 校验可选配置集
+    rubric_profile = str(payload.get("rubric_profile", settings.RUBRIC_PROFILE)).strip()
+    available_ids = {p["id"] for p in settings.list_rubric_profiles()}
+    if rubric_profile not in available_ids:
+        return jsonify({"success": False, "error": f"无效的评分配置集: {rubric_profile}"}), 400
+
+    data_dir = str(payload.get("data_dir", "")).strip()
+    if not data_dir:
+        return jsonify({"success": False, "error": "数据目录 (data_dir) 不能为空"}), 400
+
+    def _parse_optional_weight(raw_val, field_label):
+        if raw_val is None or str(raw_val).strip() == "":
+            return ""
+        try:
+            v = float(raw_val)
+        except (TypeError, ValueError):
+            raise ValueError(f"{field_label} 必须是数字")
+        if v < 0 or v > 1:
+            raise ValueError(f"{field_label} 应在 0 到 1 之间")
+        return v
+
+    def _parse_int_range(raw_val, field_label, min_val, max_val):
+        try:
+            v = int(raw_val)
+        except (TypeError, ValueError):
+            raise ValueError(f"{field_label} 必须是整数")
+        if v < min_val or v > max_val:
+            raise ValueError(f"{field_label} 应在 {min_val} 到 {max_val} 之间")
+        return v
+
+    try:
+        onsite_weight = _parse_optional_weight(payload.get("onsite_weight"), "现场考察权重 (onsite_weight)")
+        bonus_weight = _parse_optional_weight(payload.get("bonus_weight"), "小组附加分系数 (bonus_weight)")
+        api_delay_seconds = _parse_int_range(payload.get("api_delay_seconds", settings.API_DELAY_SECONDS), "API 间隔秒数", 0, 60)
+        llm_concurrency = _parse_int_range(payload.get("llm_concurrency", settings.LLM_CONCURRENCY), "LLM 并发数", 1, 32)
+        blender_concurrency = _parse_int_range(payload.get("blender_concurrency", settings.BLENDER_CONCURRENCY), "Blender 并发数", 1, 16)
+    except ValueError as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+
+    updates = {
+        "rubric_profile": rubric_profile,
+        "data_dir": data_dir,
+        "onsite_weight": onsite_weight,
+        "bonus_weight": bonus_weight,
+        "blender_exe": str(payload.get("blender_exe", settings.BLENDER_EXE)).strip(),
+        "maxbatch_exe": str(payload.get("maxbatch_exe", settings.MAXBATCH_EXE)).strip(),
+        "enable_llm_grading": bool(payload.get("enable_llm_grading", settings.ENABLE_LLM_GRADING)),
+        "api_delay_seconds": api_delay_seconds,
+        "llm_concurrency": llm_concurrency,
+        "blender_concurrency": blender_concurrency,
+    }
+
+    try:
+        saved = settings.save_editable_config(updates)
+        return jsonify({
+            "success": True,
+            "config": saved,
+            "rubric_profiles": settings.list_rubric_profiles(),
+        })
+    except Exception as e:
+        return jsonify({"success": False, "error": f"保存配置失败: {e}"}), 500
+
+
+@app.route("/api/pick-path", methods=["POST"])
+def api_pick_path():
+    payload = request.get_json(silent=True) or {}
+    kind = str(payload.get("kind", "dir"))
+    if kind not in ("dir", "file"):
+        return jsonify({"success": False, "error": f"无效的选择类型: {kind}"}), 400
+    initial = str(payload.get("initial", "")).strip()
+    title = str(payload.get("title", "")).strip()
+    try:
+        selected = _pick_local_path(kind, initial=initial, title=title)
+        return jsonify({"success": True, "path": selected})
+    except Exception as e:
+        return jsonify({"success": False, "error": f"打开选择对话框失败: {e}"}), 500
 
 
 @app.route("/api/sync", methods=["POST"])
@@ -415,6 +609,7 @@ def api_work_detail(work_id):
         "document_html": docx_html,
         "media": media,
         "task_status": _get_work_fbx_task_status(work_id),
+        "regrade_status": _get_work_regrade_status(work_id),
     })
 
 
@@ -423,6 +618,14 @@ def api_work_fbx_task_status(work_id):
     return jsonify({
         "success": True,
         "task_status": _get_work_fbx_task_status(work_id),
+    })
+
+
+@app.route("/api/work/<path:work_id>/regrade-status")
+def api_work_regrade_status(work_id):
+    return jsonify({
+        "success": True,
+        "regrade_status": _get_work_regrade_status(work_id),
     })
 
 
@@ -547,34 +750,45 @@ def api_work_export_fbx_from_max(work_id):
 
 @app.route("/api/work/<path:work_id>/regrade", methods=["POST"])
 def api_work_regrade(work_id):
-    """单作品精准 AI 重评（修复旧版注释导致作品静默删除的 Bug）"""
+    """单作品精准 AI 重评（后台线程执行，支持切页/刷新后恢复状态，失败不清空原分）"""
     storage = get_storage()
     work = storage.get_work(work_id)
     if not work:
         return jsonify({"success": False, "error": "Work not found"}), 404
 
-    storage.reset_work_grading(work_id)
-    grader_script = settings.BATCH_GRADER_DIR / "grader_app.py"
-    try:
-        proc = subprocess.run(
-            [sys.executable, str(grader_script), "--track", work["track"], "--work-id", work_id],
-            cwd=str(settings.SCRIPTS_DIR),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=300,
-        )
-        if proc.returncode == 0:
-            return jsonify({"success": True})
-        return jsonify({
-            "success": False,
-            "error": f"重评脚本退出异常 (code={proc.returncode}): {(proc.stderr or proc.stdout)[-400:]}",
-        }), 500
-    except subprocess.TimeoutExpired:
-        return jsonify({"success": False, "error": "AI 重评超时 (300s)"}), 504
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
+    with _regrade_task_lock:
+        existing = _regrade_task_state["tasks"].get(work_id)
+        if existing and existing.get("running"):
+            return jsonify({
+                "success": False,
+                "error": "该作品正在 AI 重评中，请勿重复提交",
+                "regrade_status": dict(existing),
+            }), 409
+
+        _regrade_task_state["seq"] += 1
+        seq = _regrade_task_state["seq"]
+        task_info = {
+            "running": True,
+            "status": "running",
+            "started_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "finished_at": "",
+            "error": "",
+            "seq": seq,
+        }
+        _regrade_task_state["tasks"][work_id] = task_info
+
+    worker = threading.Thread(
+        target=_run_regrade_worker,
+        args=(work_id, work["track"], seq),
+        daemon=True,
+    )
+    worker.start()
+
+    return jsonify({
+        "success": True,
+        "accepted": True,
+        "regrade_status": dict(task_info),
+    }), 202
 
 
 # ==============================================================================

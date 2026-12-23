@@ -5,64 +5,168 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>三维作品评分系统 - 作品评审</title>
+    <script src="/static/theme.js"></script>
     <link rel="stylesheet" href="/static/style.css">
 </head>
 
 <body>
     <div class="app-container">
-        <header class="main-header">
+        <header class="main-header main-header-compact">
             <div class="logo-section">
                 <div class="logo-icon">💠</div>
-                <div>
+                <div class="logo-text">
                     <h1>三维作品评分系统</h1>
-                    <p class="subtitle">{{ rubric_name }} · {{ data_dir }}</p>
+                    <p class="subtitle" id="headerSubtitle" title="{{ rubric_name }} · {{ data_dir }}">{{ rubric_name }} · {{ data_dir }}</p>
                 </div>
             </div>
-            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-                <button class="btn btn-secondary btn-sm" id="syncBtn" onclick="syncDisk()" title="重新扫描磁盘目录，将新增/更新的作品入库并解压现场考察压缩包（不覆盖已有评分）">🔄 刷新作品库</button>
-                <button class="btn btn-secondary btn-sm" id="inspectBatchBtn" onclick="startGradingJob('inspect_only')" title="仅运行 Blender 白模出图与 FBX 体检，不调用大模型">📐 仅出图/体检</button>
-                <button class="btn btn-primary btn-sm" id="startAiBtn" style="background-color:#8b5cf6;" onclick="startGradingJob('grade')" title="对当前轨道未评分作品启动 AI 批量评分（断点续跑）">🤖 开始 AI 评分</button>
+            <div class="header-meta">
+                <div class="theme-switcher" role="group" aria-label="颜色主题切换">
+                    <button type="button" class="theme-switcher-btn" data-theme-option="dark" title="深色主题">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                        <span>深色</span>
+                    </button>
+                    <button type="button" class="theme-switcher-btn" data-theme-option="light" title="浅色工作室主题">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+                        <span>浅色</span>
+                    </button>
+                </div>
                 <div class="stats-card">
-                    <span class="stat-label">当前轨道作品数</span>
+                    <span class="stat-label">当前作品数</span>
                     <span class="stat-value" id="totalWorks">--</span>
                 </div>
             </div>
         </header>
 
+        <!-- 顶栏操作控制条 -->
+        <div class="header-action-bar">
+            <div class="header-action-left">
+                <button class="btn btn-secondary btn-sm config-toggle-btn" id="btnToggleConfig" type="button" aria-expanded="false" aria-controls="configDrawer" title="展开/收起系统配置面板">
+                    <span>⚙ 系统配置</span>
+                    <span class="config-caret" aria-hidden="true">▾</span>
+                </button>
+            </div>
+            <div class="header-action-right">
+                <button class="btn btn-secondary btn-sm" id="syncBtn" onclick="syncDisk()" title="重新扫描磁盘目录，将新增/更新的作品入库并解压现场考察压缩包（不覆盖已有评分）">🔄 刷新作品库</button>
+                <button class="btn btn-secondary btn-sm" id="inspectBatchBtn" onclick="startGradingJob('inspect_only')" title="仅运行 Blender 白模出图与 FBX 体检，不调用大模型">📐 仅出图/体检</button>
+                <button class="btn btn-ai-solid btn-sm" id="startAiBtn" onclick="startGradingJob('grade')" title="对当前轨道未评分作品启动 AI 批量评分（断点续跑）">🤖 开始 AI 评分</button>
+            </div>
+        </div>
+
+        <!-- 可折叠系统配置面板 -->
+        <section id="configDrawer" class="config-drawer hidden" aria-label="系统配置编辑器">
+            <form id="configForm" class="config-form">
+                <div class="config-drawer-head">
+                    <div>
+                        <h2 class="config-drawer-title">系统配置</h2>
+                        <p class="config-drawer-sub">保存后将保留原有注释写回 <code>config.yaml</code> 并热重载当前服务</p>
+                    </div>
+                    <button class="btn btn-secondary btn-sm" id="btnCloseConfig" type="button" title="收起配置面板">收起 ▲</button>
+                </div>
+
+                <div class="config-grid">
+                    <div class="config-field field-wide">
+                        <label for="cfgDataDir">数据存放目录 (data_dir)</label>
+                        <div class="input-with-btn">
+                            <input id="cfgDataDir" name="data_dir" type="text" placeholder="包含 期末作品 / 现场考察 的根目录" required>
+                            <button id="btnPickDataDir" class="btn btn-secondary btn-sm" type="button">浏览目录</button>
+                        </div>
+                    </div>
+
+                    <div class="config-field field-wide">
+                        <label for="cfgRubricProfile">评分配置集 (rubric_profile)</label>
+                        <select id="cfgRubricProfile" name="rubric_profile"></select>
+                    </div>
+
+                    <div class="config-field field-wide">
+                        <label for="cfgBlenderExe">Blender 可执行路径 (blender_exe)</label>
+                        <div class="input-with-btn">
+                            <input id="cfgBlenderExe" name="blender_exe" type="text" placeholder="例如 C:\Program Files\Blender Foundation\Blender 5.3\blender.exe">
+                            <button id="btnPickBlender" class="btn btn-secondary btn-sm" type="button">选择文件</button>
+                        </div>
+                    </div>
+
+                    <div class="config-field field-wide">
+                        <label for="cfgMaxbatchExe">3ds Max 可执行路径 (maxbatch_exe)</label>
+                        <div class="input-with-btn">
+                            <input id="cfgMaxbatchExe" name="maxbatch_exe" type="text" placeholder="例如 D:\Program Files\Autodesk\3ds Max 2022\3dsmax.exe">
+                            <button id="btnPickMax" class="btn btn-secondary btn-sm" type="button">选择文件</button>
+                        </div>
+                    </div>
+
+                    <div class="config-field">
+                        <label for="cfgOnsiteWeight">现场考察权重 (onsite_weight)</label>
+                        <input id="cfgOnsiteWeight" name="onsite_weight" type="number" min="0" max="1" step="0.01" placeholder="留空用默认值">
+                    </div>
+
+                    <div class="config-field">
+                        <label for="cfgBonusWeight">小组附加系数 (bonus_weight)</label>
+                        <input id="cfgBonusWeight" name="bonus_weight" type="number" min="0" max="1" step="0.01" placeholder="留空用默认值">
+                    </div>
+
+                    <div class="config-field">
+                        <label for="cfgLlmConcurrency">LLM 并发数 (llm_concurrency)</label>
+                        <input id="cfgLlmConcurrency" name="llm_concurrency" type="number" min="1" max="32" step="1">
+                    </div>
+
+                    <div class="config-field">
+                        <label for="cfgBlenderConcurrency">Blender 并发数 (blender_concurrency)</label>
+                        <input id="cfgBlenderConcurrency" name="blender_concurrency" type="number" min="1" max="16" step="1">
+                    </div>
+
+                    <div class="config-field">
+                        <label for="cfgApiDelay">API 间隔秒数 (api_delay_seconds)</label>
+                        <input id="cfgApiDelay" name="api_delay_seconds" type="number" min="0" max="60" step="1">
+                    </div>
+
+                    <div class="config-field field-checkbox">
+                        <label class="checkbox-label" for="cfgEnableLlm">
+                            <input id="cfgEnableLlm" name="enable_llm_grading" type="checkbox">
+                            <span>启用 LLM 评分 (enable_llm_grading)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="config-footer">
+                    <p class="config-hint">说明：不在此处暴露 API 密钥与服务监听端口；若需修改密钥请编辑 <code>scripts/.env</code>。</p>
+                    <div class="config-actions">
+                        <button id="btnResetConfig" class="btn btn-secondary btn-sm" type="button">还原</button>
+                        <button id="btnSaveConfig" class="btn btn-secondary btn-sm" type="submit">保存配置</button>
+                        <button id="btnSaveAndSync" class="btn btn-ai-solid btn-sm" type="button">保存并刷新作品库</button>
+                    </div>
+                </div>
+            </form>
+        </section>
+
         <!-- 实时任务进度与日志面板（启动任务时自动展开） -->
-        <div id="jobPanel" class="hidden" style="background:var(--card-bg); border:1px solid var(--border-color); border-radius:10px; padding:14px 16px; margin-bottom:18px;">
+        <div id="jobPanel" class="job-panel hidden">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
                 <div>
                     <strong id="jobTitle">🤖 后台评分任务运行中...</strong>
                     <span id="jobProgressText" style="margin-left:12px; font-size:0.85rem; color:var(--text-secondary);"></span>
                 </div>
                 <div style="display:flex; gap:8px;">
-                    <button class="btn btn-secondary btn-sm" id="stopJobBtn" style="background:#da3633; color:#fff;" onclick="stopGradingJob()">⏹ 停止任务</button>
+                    <button class="btn btn-danger btn-sm" id="stopJobBtn" onclick="stopGradingJob()">⏹ 停止任务</button>
                     <button class="btn btn-secondary btn-sm hidden" id="closeJobBtn" onclick="document.getElementById('jobPanel').classList.add('hidden')">关闭</button>
                 </div>
             </div>
-            <div style="height:8px; background:rgba(255,255,255,0.08); border-radius:4px; overflow:hidden; margin-bottom:10px;">
-                <div id="jobProgressBar" style="height:100%; width:0%; background:#8b5cf6; transition:width 0.3s;"></div>
+            <div class="job-progress-track">
+                <div id="jobProgressBar" class="job-progress-bar"></div>
             </div>
-            <pre id="jobLogBox" style="max-height:180px; overflow-y:auto; margin:0; padding:10px; background:rgba(0,0,0,0.35); border-radius:6px; font-size:0.8rem; color:#c9d1d9; white-space:pre-wrap; font-family:Consolas, monospace;"></pre>
+            <pre id="jobLogBox" class="job-log-box"></pre>
         </div>
 
         <!-- 三轨导航标签 -->
         <div class="nav-tabs" style="display:flex; gap:20px; margin-bottom:20px;">
-            <a href="/?track=individual" class="nav-tab {{ 'active' if track == 'individual' else '' }}"
-                style="padding:8px 16px; color:{{ 'var(--accent)' if track == 'individual' else 'var(--text-secondary)' }}; text-decoration:none; border-bottom:2px solid {{ 'var(--accent)' if track == 'individual' else 'transparent' }};">
+            <a href="/?track=individual" class="nav-tab-item {{ 'active' if track == 'individual' else '' }}">
                 👤 个人独立作品
             </a>
-            <a href="/?track=group" class="nav-tab {{ 'active' if track == 'group' else '' }}"
-                style="padding:8px 16px; color:{{ 'var(--accent)' if track == 'group' else 'var(--text-secondary)' }}; text-decoration:none; border-bottom:2px solid {{ 'var(--accent)' if track == 'group' else 'transparent' }};">
+            <a href="/?track=group" class="nav-tab-item {{ 'active' if track == 'group' else '' }}">
                 👥 小组整合作品 (附加分)
             </a>
-            <a href="/?track=onsite" class="nav-tab {{ 'active' if track == 'onsite' else '' }}"
-                style="padding:8px 16px; color:{{ 'var(--accent)' if track == 'onsite' else 'var(--text-secondary)' }}; text-decoration:none; border-bottom:2px solid {{ 'var(--accent)' if track == 'onsite' else 'transparent' }};">
+            <a href="/?track=onsite" class="nav-tab-item {{ 'active' if track == 'onsite' else '' }}">
                 🏫 现场考察白模
             </a>
-            <a href="/students" class="nav-tab"
-                style="padding:8px 16px; color:var(--text-secondary); text-decoration:none; border-bottom:2px solid transparent;">
+            <a href="/students" class="nav-tab-item">
                 📊 学生总成绩汇总
             </a>
         </div>
@@ -103,12 +207,194 @@
         </main>
     </div>
 
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
     <script>
         const CURRENT_TRACK = "{{ track }}";
         let allWorks = [];
         let jobPollTimer = null;
         let lastProgressKey = null;
         let isStartingJob = false;
+        let currentConfig = null;
+        let toastTimer = null;
+
+        function showToast(message, isError = false) {
+            const toast = document.getElementById('toast');
+            if (!toast) return;
+            toast.textContent = message;
+            toast.classList.toggle('is-error', isError);
+            toast.classList.remove('hidden');
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 3000);
+        }
+
+        function setConfigDrawerOpen(open) {
+            const drawer = document.getElementById('configDrawer');
+            const toggleBtn = document.getElementById('btnToggleConfig');
+            if (!drawer || !toggleBtn) return;
+            drawer.classList.toggle('hidden', !open);
+            toggleBtn.setAttribute('aria-expanded', String(open));
+            toggleBtn.classList.toggle('is-open', open);
+        }
+
+        function populateRubricSelect(profiles, selectedId) {
+            const sel = document.getElementById('cfgRubricProfile');
+            if (!sel) return;
+            const list = Array.isArray(profiles) ? profiles : [];
+            sel.innerHTML = list.map(p =>
+                `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.id)})</option>`
+            ).join('');
+            if (selectedId) sel.value = selectedId;
+        }
+
+        function fillConfigForm(cfg) {
+            if (!cfg) return;
+            document.getElementById('cfgDataDir').value = cfg.data_dir ?? '';
+            document.getElementById('cfgRubricProfile').value = cfg.rubric_profile ?? '';
+            document.getElementById('cfgBlenderExe').value = cfg.blender_exe ?? '';
+            document.getElementById('cfgMaxbatchExe').value = cfg.maxbatch_exe ?? '';
+            const onsiteEl = document.getElementById('cfgOnsiteWeight');
+            const bonusEl = document.getElementById('cfgBonusWeight');
+            onsiteEl.value = cfg.onsite_weight === '' || cfg.onsite_weight === null ? '' : cfg.onsite_weight;
+            bonusEl.value = cfg.bonus_weight === '' || cfg.bonus_weight === null ? '' : cfg.bonus_weight;
+            onsiteEl.placeholder = `留空用默认 (${cfg.default_onsite_weight ?? 0.1})`;
+            bonusEl.placeholder = `留空用默认 (${cfg.default_bonus_weight ?? 0.1})`;
+            document.getElementById('cfgLlmConcurrency').value = cfg.llm_concurrency ?? 5;
+            document.getElementById('cfgBlenderConcurrency').value = cfg.blender_concurrency ?? 3;
+            document.getElementById('cfgApiDelay').value = cfg.api_delay_seconds ?? 1;
+            document.getElementById('cfgEnableLlm').checked = Boolean(cfg.enable_llm_grading);
+
+            const subtitleEl = document.getElementById('headerSubtitle');
+            if (subtitleEl) {
+                const text = `${cfg.rubric_name || cfg.rubric_profile} · ${cfg.data_dir || ''}`;
+                subtitleEl.textContent = text;
+                subtitleEl.title = text;
+            }
+        }
+
+        function readConfigForm() {
+            const onsiteRaw = document.getElementById('cfgOnsiteWeight').value.trim();
+            const bonusRaw = document.getElementById('cfgBonusWeight').value.trim();
+            return {
+                data_dir: document.getElementById('cfgDataDir').value.trim(),
+                rubric_profile: document.getElementById('cfgRubricProfile').value,
+                blender_exe: document.getElementById('cfgBlenderExe').value.trim(),
+                maxbatch_exe: document.getElementById('cfgMaxbatchExe').value.trim(),
+                onsite_weight: onsiteRaw === '' ? '' : parseFloat(onsiteRaw),
+                bonus_weight: bonusRaw === '' ? '' : parseFloat(bonusRaw),
+                llm_concurrency: parseInt(document.getElementById('cfgLlmConcurrency').value || '1', 10),
+                blender_concurrency: parseInt(document.getElementById('cfgBlenderConcurrency').value || '1', 10),
+                api_delay_seconds: parseInt(document.getElementById('cfgApiDelay').value || '0', 10),
+                enable_llm_grading: document.getElementById('cfgEnableLlm').checked,
+            };
+        }
+
+        async function loadConfig() {
+            try {
+                const res = await fetch('/api/config');
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || '加载配置失败');
+                }
+                currentConfig = data.config;
+                populateRubricSelect(data.rubric_profiles, data.config.rubric_profile);
+                fillConfigForm(data.config);
+            } catch (err) {
+                showToast(err.message || '加载配置失败', true);
+            }
+        }
+
+        async function saveConfig(syncAfter = false) {
+            const saveBtn = document.getElementById('btnSaveConfig');
+            const saveAndSyncBtn = document.getElementById('btnSaveAndSync');
+            saveBtn.disabled = true;
+            saveAndSyncBtn.disabled = true;
+            try {
+                const payload = readConfigForm();
+                const res = await fetch('/api/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || '保存配置失败');
+                }
+                currentConfig = data.config;
+                populateRubricSelect(data.rubric_profiles, data.config.rubric_profile);
+                fillConfigForm(data.config);
+                if (syncAfter) {
+                    showToast('配置已保存，正在刷新作品库...');
+                    await syncDisk();
+                    showToast('配置已保存并完成作品库刷新');
+                } else {
+                    showToast('配置已保存至 config.yaml');
+                }
+            } catch (err) {
+                showToast(err.message || '保存配置失败', true);
+            } finally {
+                saveBtn.disabled = false;
+                saveAndSyncBtn.disabled = false;
+            }
+        }
+
+        async function pickConfigPath(kind, inputId, title) {
+            const inputEl = document.getElementById(inputId);
+            if (!inputEl) return;
+            try {
+                const res = await fetch('/api/pick-path', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ kind, initial: inputEl.value.trim(), title }),
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) {
+                    throw new Error(data.error || '打开路径选择器失败');
+                }
+                if (data.path) {
+                    inputEl.value = data.path;
+                }
+            } catch (err) {
+                showToast(err.message || '打开路径选择器失败', true);
+            }
+        }
+
+        function initConfigPanel() {
+            const toggleBtn = document.getElementById('btnToggleConfig');
+            const closeBtn = document.getElementById('btnCloseConfig');
+            const drawer = document.getElementById('configDrawer');
+            const form = document.getElementById('configForm');
+
+            toggleBtn.addEventListener('click', () => {
+                const willOpen = drawer.classList.contains('hidden');
+                setConfigDrawerOpen(willOpen);
+                if (willOpen && !currentConfig) {
+                    loadConfig();
+                }
+            });
+            closeBtn.addEventListener('click', () => setConfigDrawerOpen(false));
+            form.addEventListener('submit', (e) => {
+                e.preventDefault();
+                saveConfig(false);
+            });
+            document.getElementById('btnSaveAndSync').addEventListener('click', () => saveConfig(true));
+            document.getElementById('btnResetConfig').addEventListener('click', () => {
+                if (currentConfig) {
+                    fillConfigForm(currentConfig);
+                    showToast('已还原为当前已保存的配置');
+                }
+            });
+            document.getElementById('btnPickDataDir').addEventListener('click', () =>
+                pickConfigPath('dir', 'cfgDataDir', '选择三维作品数据根目录'));
+            document.getElementById('btnPickBlender').addEventListener('click', () =>
+                pickConfigPath('file', 'cfgBlenderExe', '选择 blender.exe'));
+            document.getElementById('btnPickMax').addEventListener('click', () =>
+                pickConfigPath('file', 'cfgMaxbatchExe', '选择 3dsmax.exe / 3dsmaxbatch.exe'));
+
+            loadConfig();
+        }
 
         function setJobButtonsState(running, mode = '') {
             const startBtn = document.getElementById('startAiBtn');
@@ -389,6 +675,7 @@
             }).join('');
         }
 
+        initConfigPanel();
         loadWorks();
         // 页面加载时检查是否已有后台任务在运行
         pollJobStatus();

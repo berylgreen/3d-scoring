@@ -93,7 +93,6 @@ def format_fbx_metrics_for_prompt(metrics: Optional[Dict[str, Any]]) -> str:
 
     dims = metrics.get("dimensions_m", [0, 0, 0])
     uv_status = "全部网格均有 UV 通道" if metrics.get("has_uv") else f"有 {metrics.get('uv_missing_meshes', 0)} 个网格缺少 UV 通道"
-    tri_warn = "（⚠️ 疑似导出时误勾选了三角化或为粗糙 AI 生成三角网）" if metrics.get("tri_ratio", 0) > 85 else ""
     ngon_warn = "（⚠️ 存在较多 N-gon 多边面）" if metrics.get("ngon_ratio", 0) > 10 else ""
     nm_warn = "（⚠️ 存在非流形边拓扑错误）" if metrics.get("non_manifold_edges", 0) > 0 else "（无非流形边）"
 
@@ -102,7 +101,7 @@ def format_fbx_metrics_for_prompt(metrics: Optional[Dict[str, Any]]) -> str:
         f"- 文件名: {metrics.get('fbx_file', 'N/A')} ({metrics.get('fbx_size_mb', 0)} MB)\n"
         f"- 网格对象数: {metrics.get('mesh_count', 0)} | 总顶点数: {metrics.get('vertex_count', 0):,} | 总面数: {metrics.get('poly_count', 0):,}\n"
         f"- 拓扑构成: 四边面 {metrics.get('quad_ratio', 0)}% ({metrics.get('quad_count', 0):,}) / "
-        f"三角面 {metrics.get('tri_ratio', 0)}% ({metrics.get('tri_count', 0):,}){tri_warn} / "
+        f"三角面 {metrics.get('tri_ratio', 0)}% ({metrics.get('tri_count', 0):,})（仅作统计参考，不作扣分依据） / "
         f"N-gon {metrics.get('ngon_ratio', 0)}% ({metrics.get('ngon_count', 0):,}){ngon_warn}\n"
         f"- 拓扑健康度: 非流形边 {metrics.get('non_manifold_edges', 0)} 条{nm_warn} | 孤立顶点 {metrics.get('loose_verts', 0)} 个\n"
         f"- UV 与材质: {uv_status} | 材质数 {metrics.get('material_count', 0)}\n"

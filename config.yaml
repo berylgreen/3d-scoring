@@ -5,7 +5,7 @@ rubric_profile: "modeling_2026_fall"
 data_dir: "Z:\\学生文件\\考试学生答卷\\2026-2027上\\三维建模技术"
 
 # 可选：自定义权重覆盖（留空则使用 rubric_profile 内置默认值）
-# onsite_weight: 0.10   # 现场考察占期末成绩比例（默认 10%，个人作品自动占 1 - onsite_weight）
+onsite_weight: 0.2   # 现场考察占期末成绩比例（默认 10%，个人作品自动占 1 - onsite_weight）
 # bonus_weight: 0.10    # 小组整合100分折算为附加分的系数（默认 0.10）
 
 # Blender 可执行文件路径（用于 .fbx 几何体检与现场考察白模/线框自动渲染）

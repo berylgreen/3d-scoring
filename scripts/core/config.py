@@ -1,11 +1,67 @@
 # -*- coding: utf-8 -*-
+import json
 import os
+import re
 import sys
 from pathlib import Path
+from typing import Any, Dict, List
 from dotenv import load_dotenv
 import yaml
 
 from core.rubric import load_rubric, RubricConfig
+
+
+def _format_yaml_value(value: Any) -> str:
+    """将 Python 值安全格式化为单行 YAML 标量"""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        return f"{value:g}" if value == 0 else str(value)
+    # json.dumps 对字符串生成的双引号转义与 YAML 1.2 完全兼容
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def _update_yaml_text_preserving_comments(text: str, updates: Dict[str, Any], optional_keys: set[str]) -> str:
+    """按行原地更新 YAML 键值，保留原有注释与排版"""
+    lines = text.splitlines()
+    handled: set[str] = set()
+    new_lines: List[str] = []
+
+    for line in lines:
+        matched_key = None
+        for key in updates:
+            # 匹配有效键行或被注释掉的键行（例如: "# onsite_weight: 0.10   # 说明"）
+            m = re.match(rf"^(\s*)(#\s*)?{re.escape(key)}\s*:\s*([^#\r\n]*?)(\s*#.*)?$", line)
+            if m:
+                matched_key = key
+                indent = m.group(1) or ""
+                inline_comment = m.group(4) or ""
+                val = updates[key]
+                handled.add(key)
+                if key in optional_keys and (val is None or str(val).strip() == ""):
+                    # 可选键留空时保持注释形态，使用 Rubric 内置默认值
+                    old_val = m.group(3).strip() or "0.10"
+                    new_lines.append(f"{indent}# {key}: {old_val}{inline_comment}")
+                else:
+                    new_lines.append(f"{indent}{key}: {_format_yaml_value(val)}{inline_comment}")
+                break
+        if matched_key is None:
+            new_lines.append(line)
+
+    # 追加原文件中不存在的新键
+    missing_items = [
+        (k, v) for k, v in updates.items()
+        if k not in handled and not (k in optional_keys and (v is None or str(v).strip() == ""))
+    ]
+    if missing_items:
+        if new_lines and new_lines[-1].strip() != "":
+            new_lines.append("")
+        for k, v in missing_items:
+            new_lines.append(f"{k}: {_format_yaml_value(v)}")
+
+    return "\n".join(new_lines) + "\n"
 
 
 class Settings:
@@ -20,13 +76,17 @@ class Settings:
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
 
+        self.CONFIG_YAML_PATH = self.PROJECT_ROOT / "config.yaml"
+        self.reload()
+
+    def reload(self):
+        """从 .env 与 config.yaml 重新加载全局配置"""
         # 加载 .env 文件
         env_path = self.PROJECT_ROOT / "scripts" / ".env"
         if env_path.exists():
             load_dotenv(env_path, encoding="utf-8", override=True)
 
         # 加载根目录 config.yaml
-        self.CONFIG_YAML_PATH = self.PROJECT_ROOT / "config.yaml"
         self.yaml_config = {}
         if self.CONFIG_YAML_PATH.exists():
             with open(self.CONFIG_YAML_PATH, "r", encoding="utf-8") as f:
@@ -132,6 +192,64 @@ class Settings:
         self.SCRIPTS_DIR = self.PROJECT_ROOT / "scripts"
         self.BATCH_GRADER_DIR = self.SCRIPTS_DIR / "batch_grader"
         self.WEB_DIR = self.PROJECT_ROOT / "web"
+
+    def list_rubric_profiles(self) -> List[Dict[str, str]]:
+        """扫描 config/rubrics/*.yaml 返回可选评分配置集列表"""
+        rubrics_dir = self.PROJECT_ROOT / "config" / "rubrics"
+        profiles: List[Dict[str, str]] = []
+        if rubrics_dir.is_dir():
+            for p in sorted(rubrics_dir.glob("*.yaml")):
+                profile_id = p.stem
+                display_name = profile_id
+                try:
+                    with open(p, "r", encoding="utf-8") as f:
+                        raw = yaml.safe_load(f) or {}
+                    if raw.get("name"):
+                        display_name = str(raw["name"])
+                except Exception:
+                    pass
+                profiles.append({"id": profile_id, "name": display_name})
+        return profiles
+
+    def to_editable_dict(self) -> Dict[str, Any]:
+        """返回供 Web 配置面板编辑的字段（不含敏感密钥与服务监听参数）"""
+        raw_onsite = self.yaml_config.get("onsite_weight")
+        raw_bonus = self.yaml_config.get("bonus_weight")
+        return {
+            "rubric_profile": self.RUBRIC_PROFILE,
+            "rubric_name": self.RUBRIC.name,
+            "data_dir": str(self.yaml_config.get("data_dir") or self.DATA_DIR),
+            "onsite_weight": "" if raw_onsite is None else float(raw_onsite),
+            "bonus_weight": "" if raw_bonus is None else float(raw_bonus),
+            "default_onsite_weight": float(self.RUBRIC.onsite_weight),
+            "default_bonus_weight": float(self.RUBRIC.bonus_weight),
+            "blender_exe": str(self.yaml_config.get("blender_exe") or self.BLENDER_EXE),
+            "maxbatch_exe": str(self.yaml_config.get("maxbatch_exe") or self.MAXBATCH_EXE),
+            "enable_llm_grading": bool(self.ENABLE_LLM_GRADING),
+            "api_delay_seconds": int(self.API_DELAY_SECONDS),
+            "llm_concurrency": int(self.LLM_CONCURRENCY),
+            "blender_concurrency": int(self.BLENDER_CONCURRENCY),
+        }
+
+    def save_editable_config(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """将可编辑配置保留注释写回 config.yaml 并热重载全局单例"""
+        optional_keys = {"onsite_weight", "bonus_weight"}
+        existing_text = ""
+        if self.CONFIG_YAML_PATH.exists():
+            existing_text = self.CONFIG_YAML_PATH.read_text(encoding="utf-8")
+
+        new_text = _update_yaml_text_preserving_comments(existing_text, updates, optional_keys)
+        # 原子写入前先校验 YAML 合法性
+        parsed = yaml.safe_load(new_text) or {}
+        if not isinstance(parsed, dict):
+            raise ValueError("生成的配置不是合法的 YAML 映射")
+
+        tmp_path = self.CONFIG_YAML_PATH.with_name(self.CONFIG_YAML_PATH.name + ".tmp")
+        tmp_path.write_text(new_text, encoding="utf-8")
+        tmp_path.replace(self.CONFIG_YAML_PATH)
+
+        self.reload()
+        return self.to_editable_dict()
 
     def get_allowed_roots(self) -> list[Path]:
         """返回允许 Web 端 os.startfile 访问的目录白名单（同时兼容盘符与 UNC 展开路径）"""

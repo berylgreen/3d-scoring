@@ -413,7 +413,9 @@ def run_batch(
     if workers <= 1 or len(todo) == 1:
         for idx, work in enumerate(todo, 1):
             logger.info(f"\n[{idx}/{len(todo)}] Processing: {work['work_id']}")
-            _grade_with_retry(work)
+            res = _grade_with_retry(work)
+            if work_id and res is None:
+                raise RuntimeError(f"单作品重评失败: {work['work_id']}")
             if idx < len(todo) and settings.API_DELAY_SECONDS > 0:
                 logger.info(f"  [延时] 等待 {settings.API_DELAY_SECONDS} 秒...")
                 time.sleep(settings.API_DELAY_SECONDS)
