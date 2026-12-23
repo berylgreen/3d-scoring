@@ -331,9 +331,10 @@
                 }
 
                 const thumbUrl = `/api/thumbnail/${encodeURIComponent(w.work_id)}`;
+                const detailUrl = `/detail/${encodeURIComponent(w.work_id)}`;
                 return `
                 <div class="group-card" data-work-id="${esc(w.work_id)}">
-                    <div class="card-thumbnail"><img src="${thumbUrl}" alt="预览" loading="lazy" onerror="this.style.display='none'"></div>
+                    <a class="card-thumbnail" href="${detailUrl}" title="点击图片查看详情"><img src="${thumbUrl}" alt="预览" loading="lazy" onerror="this.style.display='none'"></a>
                     <div class="card-content" style="padding: 12px 15px;">
                         <div class="card-header" style="margin-bottom: 0; align-items: center; gap: 8px;">
                             <div class="rank" style="flex-shrink: 0;">#${idx + 1}${w.uses_ai ? '<span class="ai-mini-badge" title="声明使用了AI工具">🤖</span>' : ''}${w.is_blender ? '<span class="blender-mini-badge" title="包含Blender源文件">🟠</span>' : ''}${w.confirmed ? '<span class="confirmed-mini-badge" title="成绩已确认">✓</span>' : '<span class="unconfirmed-mini-badge" title="未确认">?</span>'}</div>
@@ -347,12 +348,6 @@
                     </div>
                 </div>`;
             }).join('');
-
-            container.querySelectorAll('.group-card').forEach(card => {
-                card.addEventListener('click', () => {
-                    window.location.href = `/detail/${encodeURIComponent(card.dataset.workId)}`;
-                });
-            });
         }
 
         loadWorks();

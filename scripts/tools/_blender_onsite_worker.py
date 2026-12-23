@@ -97,10 +97,15 @@ def _detect_and_hide_outliers(mesh_objs):
     p80 = sorted_d[min(len(sorted_d) - 1, int(len(sorted_d) * 0.80))]
     core_radius = max(p80, 1e-4)
 
-    # 候选孤立远距离物体：距主体中心 > 3.5 倍 P80 核心半径，且单个对象面数不占主建筑大头
+    # 候选孤立远距离物体：
+    # 1) 绝对远：距主体中心 > 2.8 倍 P80 核心半径
+    # 2) 明显空间断层：距主体中心 > 2.0 倍 P80 且与主体最远正常点（P95）拉开 > 1.5 倍断层
+    p95 = sorted_d[min(len(sorted_d) - 1, int(len(sorted_d) * 0.95))]
+    gap_threshold = max(core_radius * 2.0, p95 * 1.5)
     candidates = [
         obj for obj, d, npoly in dists
-        if d > core_radius * 3.5 and (total_polys == 0 or npoly < total_polys * 0.15)
+        if (d > core_radius * 2.8 or d > gap_threshold)
+        and (total_polys == 0 or npoly < total_polys * 0.15)
     ]
     # 安全阀：离群物体占比不超过 15% 才隐藏，避免极端分布误杀主体
     if candidates and len(candidates) <= max(2, int(len(valid_records) * 0.15)):
@@ -130,8 +135,30 @@ def _detect_and_hide_ref_planes(mesh_objs, scene_radius: float = 1.0):
     - 极扁巨幅封闭 Box 背景板（<=12 面、厚宽比 <2%、尺寸占场景跨度 >55%×40%）
     """
     scene_scale = max(scene_radius * 2.0, 1e-4)
-    ref_keywords = ("plane", "平面", "参考", "背景", "ref")
+    ref_keywords = ("plane", "平面", "参考", "背景", "底图", "原图", "ref", "image", "img")
     hidden = []
+
+    # 计算主体稳健核心跨度，避免巨幅远距离底板自身拉大 scene_scale 导致相对占比被稀释
+    centers = []
+    for obj in mesh_objs:
+        if obj.hide_render:
+            continue
+        wpts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+        if wpts and all(_is_finite_vec(p) for p in wpts):
+            omin = Vector((min(p.x for p in wpts), min(p.y for p in wpts), min(p.z for p in wpts)))
+            omax = Vector((max(p.x for p in wpts), max(p.y for p in wpts), max(p.z for p in wpts)))
+            centers.append((omin + omax) * 0.5)
+    core_scale = scene_scale
+    if len(centers) >= 5:
+        med = Vector((
+            sorted(c.x for c in centers)[len(centers) // 2],
+            sorted(c.y for c in centers)[len(centers) // 2],
+            sorted(c.z for c in centers)[len(centers) // 2],
+        ))
+        sd = sorted((c - med).length for c in centers)
+        p80 = sd[min(len(sd) - 1, int(len(sd) * 0.80))]
+        if p80 > 1e-4:
+            core_scale = min(scene_scale, p80 * 2.5)
 
     for obj in mesh_objs:
         if obj.hide_render:
@@ -157,20 +184,20 @@ def _detect_and_hide_ref_planes(mesh_objs, scene_radius: float = 1.0):
         if (local_dims[2] / local_dims[1]) > 4.0:
             continue
 
-        name_lower = obj.name.lower()
-        is_named_ref = any(k in name_lower for k in ref_keywords)
+        name_lower = obj.name.lower().strip()
+        is_named_ref = (name_lower == "图") or any(k in name_lower for k in ref_keywords)
         thick_ratio = local_dims[0] / local_dims[2]
 
         # A. 真正零厚度大片（涵盖开放单面 Plane 以及 3ds Max 中 Height=0 的压扁 Box 参考板）
         is_zero_thick_sheet = (thick_ratio < 0.001) or (thick_ratio < 0.002 and _is_open_sheet(mesh))
         # B. 显式命名参考底板
         is_named_thin_ref = is_named_ref and thick_ratio < 0.05
-        # C. 极扁巨幅封闭 Box 背景板（如用扁长方体贴参考图）
+        # C. 极扁巨幅封闭 Box 背景板（用主体核心跨度 core_scale 衡量，免疫自举拉偏）
         is_giant_flat_box = (
             npoly <= 12
             and thick_ratio < 0.02
-            and local_dims[2] > scene_scale * 0.45
-            and local_dims[1] > scene_scale * 0.35
+            and local_dims[2] > core_scale * 0.45
+            and local_dims[1] > core_scale * 0.35
         )
 
         if is_zero_thick_sheet or is_named_thin_ref or is_giant_flat_box:

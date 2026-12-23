@@ -88,7 +88,7 @@ body {
     border: 1px solid var(--border-color);
     border-radius: 12px;
     overflow: hidden;
-    cursor: pointer;
+    cursor: default;
     transition: transform 0.2s, border-color 0.2s, box-shadow 0.2s;
     display: flex;
     flex-direction: column;
@@ -101,11 +101,14 @@ body {
 }
 
 .card-thumbnail {
+    display: block;
     width: 100%;
     aspect-ratio: 16/10;
     flex-shrink: 0;
     overflow: hidden;
     border-bottom: 1px solid var(--border-color);
+    cursor: pointer;
+    text-decoration: none;
 }
 
 .card-thumbnail img {
@@ -115,7 +118,7 @@ body {
     transition: transform 0.3s;
 }
 
-.group-card:hover .card-thumbnail img {
+.card-thumbnail:hover img {
     transform: scale(1.05);
 }
 
