@@ -110,7 +110,9 @@ class Settings:
         else:
             self.ENABLE_LLM_GRADING = bool(enable_llm_val)
 
-        self.API_DELAY_SECONDS = int(get_cfg("API_DELAY_SECONDS", 5))
+        self.API_DELAY_SECONDS = int(get_cfg("API_DELAY_SECONDS", 1))
+        self.LLM_CONCURRENCY = max(1, int(get_cfg("LLM_CONCURRENCY", 5)))
+        self.BLENDER_CONCURRENCY = max(1, int(get_cfg("BLENDER_CONCURRENCY", 3)))
         self.VIDEO_EXTENSIONS = [".mkv", ".mp4", ".mov", ".avi"]
 
         # =====================

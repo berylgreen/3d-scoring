@@ -10,8 +10,10 @@
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -37,7 +39,11 @@ from core.data_loader import (
     find_video_file,
 )
 from tools.inspect_fbx import inspect_work_folder, format_fbx_metrics_for_prompt
-from tools.render_onsite_fbx import render_and_inspect_onsite, format_onsite_metrics_for_prompt
+from tools.render_onsite_fbx import (
+    batch_render_onsite,
+    render_and_inspect_onsite,
+    format_onsite_metrics_for_prompt,
+)
 from batch_grader import prompts
 
 
@@ -63,11 +69,22 @@ def get_file_structure(directory: str, limit: int = 80) -> str:
 
 class DualTrackEvaluator:
     def __init__(self, skip_fbx: bool = False):
-        logger.info("正在初始化 LLM 客户端...")
-        factory = LLMFactory(config_path=str(SCRIPTS_ROOT / "config" / "settings.yaml"))
-        self.llm = factory.create_llm()
+        logger.info("正在初始化 LLM 客户端工厂...")
+        self._factory = LLMFactory(config_path=str(SCRIPTS_ROOT / "config" / "settings.yaml"))
+        self._thread_local = threading.local()
         self.storage = get_storage()
         self.skip_fbx = skip_fbx
+        # 主线程预初始化一次，尽早暴露配置/Key 错误
+        _ = self.llm
+
+    @property
+    def llm(self):
+        """每个线程持有独立 LLM 客户端，保证多线程并发评分线程安全"""
+        inst = getattr(self._thread_local, "llm", None)
+        if inst is None:
+            inst = self._factory.create_llm()
+            self._thread_local.llm = inst
+        return inst
 
     def _prepare_document_and_images(self, work: Dict[str, Any]) -> tuple[str, List[str]]:
         folder_path = work["folder_path"]
@@ -317,6 +334,7 @@ def run_batch(
     work_id: Optional[str] = None,
     regrade: bool = False,
     skip_fbx: bool = False,
+    max_workers: Optional[int] = None,
 ):
     logger.info("=" * 60)
     logger.info(f"3D 评分系统 [{settings.RUBRIC.name}]")
@@ -350,18 +368,72 @@ def run_batch(
     if not todo:
         return
 
-    evaluator = DualTrackEvaluator(skip_fbx=skip_fbx)
-    for idx, work in enumerate(todo, 1):
-        logger.info(f"\n[{idx}/{len(todo)}] Processing: {work['work_id']}")
-        try:
-            evaluator.grade_work(work, clear_teacher_override=bool(work_id or regrade))
-        except Exception as e:
-            logger.error(f"评分失败 {work['work_id']}: {e}")
-            traceback.print_exc()
+    # 阶段 A（批量模式）：先统一执行现场考察两阶段预处理（并发 Blender + 单会话 3ds Max 批检）
+    onsite_preprocessed = False
+    if not skip_fbx and len(todo) > 1:
+        onsite_todo = [w for w in todo if w["track"] == "onsite"]
+        if onsite_todo:
+            updated_metrics = batch_render_onsite(force=regrade, target_works=onsite_todo)
+            for w in onsite_todo:
+                if w["work_id"] in updated_metrics:
+                    w["fbx_metrics"] = updated_metrics[w["work_id"]]
+                else:
+                    fresh = storage.get_work(w["work_id"])
+                    if fresh:
+                        w["fbx_metrics"] = fresh.get("fbx_metrics")
+            onsite_preprocessed = True
 
-        if idx < len(todo) and settings.API_DELAY_SECONDS > 0:
-            logger.info(f"  [延时] 等待 {settings.API_DELAY_SECONDS} 秒...")
-            time.sleep(settings.API_DELAY_SECONDS)
+    workers = max(1, int(max_workers if max_workers is not None else settings.LLM_CONCURRENCY))
+    clear_override = bool(work_id or regrade)
+
+    # 批量 onsite 已完成两阶段预处理，LLM 阶段无需重复出图
+    evaluator = DualTrackEvaluator(skip_fbx=(skip_fbx or (onsite_preprocessed and all(w["track"] == "onsite" for w in todo))))
+
+    def _grade_with_retry(work: Dict[str, Any], max_retries: int = 2) -> Optional[Dict[str, Any]]:
+        last_err = None
+        for attempt in range(1, max_retries + 1):
+            try:
+                return evaluator.grade_work(work, clear_teacher_override=clear_override)
+            except Exception as e:
+                last_err = e
+                if attempt < max_retries:
+                    wait_s = 3 * attempt
+                    logger.warning(f"  [重试 {attempt}/{max_retries - 1}] {work['work_id']} 失败 ({e})，{wait_s}s 后重试...")
+                    time.sleep(wait_s)
+        logger.error(f"评分失败 {work['work_id']}: {last_err}")
+        traceback.print_exc()
+        return None
+
+    # 阶段 B：LLM 并发评分（单作品或 workers=1 时保持串行）
+    if workers <= 1 or len(todo) == 1:
+        for idx, work in enumerate(todo, 1):
+            logger.info(f"\n[{idx}/{len(todo)}] Processing: {work['work_id']}")
+            _grade_with_retry(work)
+            if idx < len(todo) and settings.API_DELAY_SECONDS > 0:
+                logger.info(f"  [延时] 等待 {settings.API_DELAY_SECONDS} 秒...")
+                time.sleep(settings.API_DELAY_SECONDS)
+    else:
+        logger.info(f"[阶段B LLM并发评分] 启动 {workers} 个并发线程处理 {len(todo)} 份作品...")
+        done_cnt = 0
+        ok_cnt = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            fut_map = {}
+            for idx, work in enumerate(todo):
+                # 轻微错峰提交，避免首波瞬间并发洪峰触发限流
+                if idx > 0 and idx < workers and settings.API_DELAY_SECONDS > 0:
+                    time.sleep(min(1.0, settings.API_DELAY_SECONDS * 0.5))
+                fut_map[pool.submit(_grade_with_retry, work)] = work
+
+            for fut in as_completed(fut_map):
+                w = fut_map[fut]
+                done_cnt += 1
+                res = fut.result()
+                if res is not None:
+                    ok_cnt += 1
+                    logger.info(f"[{done_cnt}/{len(todo)}] 已完成 {w['work_id']} -> {res.get('total_score')}")
+                else:
+                    logger.error(f"[{done_cnt}/{len(todo)}] 失败 {w['work_id']}")
+        logger.info(f"[LLM并发评分结束] 成功 {ok_cnt}/{len(todo)}")
 
 
 def main():
@@ -370,9 +442,16 @@ def main():
     parser.add_argument("--work-id", default=None, help="仅对指定 work_id 执行重评")
     parser.add_argument("--regrade", action="store_true", help="忽略已有进度强制重评")
     parser.add_argument("--skip-fbx", action="store_true", help="跳过 FBX Blender 几何体检")
+    parser.add_argument("--workers", type=int, default=None, help="LLM 并发线程数（默认读取 config.yaml llm_concurrency）")
     args = parser.parse_args()
 
-    run_batch(track=args.track, work_id=args.work_id, regrade=args.regrade, skip_fbx=args.skip_fbx)
+    run_batch(
+        track=args.track,
+        work_id=args.work_id,
+        regrade=args.regrade,
+        skip_fbx=args.skip_fbx,
+        max_workers=args.workers,
+    )
 
 
 if __name__ == "__main__":

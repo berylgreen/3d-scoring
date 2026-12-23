@@ -47,20 +47,137 @@ def _setup_workbench_render(res: int = 1024):
     shading.cavity_valley_factor = 0.8
 
 
-def _detect_and_hide_ref_planes(mesh_objs):
-    """检测并隐藏建模残留的垂直参考图底板（兼容旋转后的世界空间包围盒），避免遮挡主体模型"""
+def _is_finite_vec(v: Vector, limit: float = 1e6) -> bool:
+    return (
+        math.isfinite(v.x) and math.isfinite(v.y) and math.isfinite(v.z)
+        and abs(v.x) < limit and abs(v.y) < limit and abs(v.z) < limit
+    )
+
+
+def _detect_and_hide_outliers(mesh_objs):
+    """
+    检测并隐藏：
+    1. 坐标爆炸/NaN/Inf 的损坏网格（防止把相机拉到无穷远导致白屏/灰屏）
+    2. 远离主体建筑群的孤立杂物（距主体中位数中心超过 P80 核心半径 3.5 倍的少量离群对象）
+    """
     hidden = []
+    valid_records = []
+    total_polys = 0
+
     for obj in mesh_objs:
-        if len(obj.data.polygons) > 64:
-            continue
-        local_dims = sorted([obj.dimensions.x, obj.dimensions.y, obj.dimensions.z])
-        world_zs = [(obj.matrix_world @ Vector(c)).z for c in obj.bound_box]
-        world_height = max(world_zs) - min(world_zs) if world_zs else 0.0
-        # 极薄（局部最小边 < 2cm）、尺寸较大（局部最大边 > 0.5m）且世界空间竖直高度 > 0.4m（排除水平地台）
-        if local_dims[0] < 0.02 and local_dims[2] > 0.5 and world_height > 0.4:
+        wpts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+        if not wpts or not all(_is_finite_vec(p) for p in wpts):
             obj.hide_render = True
             obj.hide_viewport = True
             hidden.append(obj.name)
+            continue
+        omin = Vector((min(p.x for p in wpts), min(p.y for p in wpts), min(p.z for p in wpts)))
+        omax = Vector((max(p.x for p in wpts), max(p.y for p in wpts), max(p.z for p in wpts)))
+        wsize = omax - omin
+        if not _is_finite_vec(wsize):
+            obj.hide_render = True
+            obj.hide_viewport = True
+            hidden.append(obj.name)
+            continue
+        npoly = len(obj.data.polygons)
+        total_polys += npoly
+        valid_records.append((obj, (omin + omax) * 0.5, npoly))
+
+    if len(valid_records) < 5:
+        return hidden
+
+    xs = sorted(r[1].x for r in valid_records)
+    ys = sorted(r[1].y for r in valid_records)
+    zs = sorted(r[1].z for r in valid_records)
+    mid = len(valid_records) // 2
+    med = Vector((xs[mid], ys[mid], zs[mid]))
+
+    dists = [(r[0], (r[1] - med).length, r[2]) for r in valid_records]
+    sorted_d = sorted(x[1] for x in dists)
+    p80 = sorted_d[min(len(sorted_d) - 1, int(len(sorted_d) * 0.80))]
+    core_radius = max(p80, 1e-4)
+
+    # 候选孤立远距离物体：距主体中心 > 3.5 倍 P80 核心半径，且单个对象面数不占主建筑大头
+    candidates = [
+        obj for obj, d, npoly in dists
+        if d > core_radius * 3.5 and (total_polys == 0 or npoly < total_polys * 0.15)
+    ]
+    # 安全阀：离群物体占比不超过 15% 才隐藏，避免极端分布误杀主体
+    if candidates and len(candidates) <= max(2, int(len(valid_records) * 0.15)):
+        for obj in candidates:
+            obj.hide_render = True
+            obj.hide_viewport = True
+            hidden.append(obj.name)
+
+    return hidden
+
+
+def _is_open_sheet(mesh) -> bool:
+    """检查网格是否为开放单面片（存在边界边），用于排除封闭 Box 墙板/木条"""
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(mesh)
+        return any(len(e.link_faces) == 1 for e in bm.edges)
+    finally:
+        bm.free()
+
+
+def _detect_and_hide_ref_planes(mesh_objs, scene_radius: float = 1.0):
+    """
+    精准检测并隐藏建模残留的垂直参考图底板，同时避免误伤薄 Box 墙板或细长木条：
+    - 零厚度开放宽幅竖直单面片（兼容任意缩放单位，含 0.5m 迷你场景）
+    - 显式命名为 plane/平面/参考/背景/ref 的极薄宽幅竖直片
+    - 极扁巨幅封闭 Box 背景板（<=12 面、厚宽比 <2%、尺寸占场景跨度 >55%×40%）
+    """
+    scene_scale = max(scene_radius * 2.0, 1e-4)
+    ref_keywords = ("plane", "平面", "参考", "背景", "ref")
+    hidden = []
+
+    for obj in mesh_objs:
+        if obj.hide_render:
+            continue
+        mesh = obj.data
+        npoly = len(mesh.polygons)
+        if npoly == 0 or npoly > 64:
+            continue
+
+        local_dims = sorted([obj.dimensions.x, obj.dimensions.y, obj.dimensions.z])
+        if local_dims[2] <= 1e-6 or local_dims[1] <= 1e-6:
+            continue
+        world_zs = [(obj.matrix_world @ Vector(c)).z for c in obj.bound_box]
+        world_height = max(world_zs) - min(world_zs) if world_zs else 0.0
+
+        # 必须是宽幅竖直矩形大片（排除细长木条、小零件及水平地面）
+        if local_dims[2] <= scene_scale * 0.22:
+            continue
+        if local_dims[1] <= scene_scale * 0.15:
+            continue
+        if world_height <= scene_scale * 0.15:
+            continue
+        if (local_dims[2] / local_dims[1]) > 4.0:
+            continue
+
+        name_lower = obj.name.lower()
+        is_named_ref = any(k in name_lower for k in ref_keywords)
+        thick_ratio = local_dims[0] / local_dims[2]
+
+        # A. 真正零厚度大片（涵盖开放单面 Plane 以及 3ds Max 中 Height=0 的压扁 Box 参考板）
+        is_zero_thick_sheet = (thick_ratio < 0.001) or (thick_ratio < 0.002 and _is_open_sheet(mesh))
+        # B. 显式命名参考底板
+        is_named_thin_ref = is_named_ref and thick_ratio < 0.05
+        # C. 极扁巨幅封闭 Box 背景板（如用扁长方体贴参考图）
+        is_giant_flat_box = (
+            npoly <= 12
+            and thick_ratio < 0.02
+            and local_dims[2] > scene_scale * 0.45
+            and local_dims[1] > scene_scale * 0.35
+        )
+
+        if is_zero_thick_sheet or is_named_thin_ref or is_giant_flat_box:
+            obj.hide_render = True
+            obj.hide_viewport = True
+            hidden.append(obj.name)
+
     return hidden
 
 
@@ -222,11 +339,17 @@ def main():
             return
 
         final_metrics, center, radius = _collect_mesh_metrics(mesh_objs)
-        hidden_ref_planes = _detect_and_hide_ref_planes(mesh_objs)
+        # 1) 先过滤坐标爆炸与孤立远距离物体，重新计算有效包围盒
+        hidden_outliers = _detect_and_hide_outliers(mesh_objs)
+        visible_meshes = [o for o in mesh_objs if not o.hide_render]
+        if hidden_outliers and visible_meshes:
+            _, center, radius = _collect_mesh_metrics(visible_meshes)
+        # 2) 再基于干净包围盒尺度检测并隐藏垂直参考图底板
+        hidden_ref_planes = _detect_and_hide_ref_planes(visible_meshes or mesh_objs, scene_radius=radius)
         visible_meshes = [o for o in mesh_objs if not o.hide_render]
         if hidden_ref_planes and visible_meshes:
-            # 隐藏参考图底板后重新计算居中包围盒，防止相机因超大底板被拉远
             _, center, radius = _collect_mesh_metrics(visible_meshes)
+        final_metrics["hidden_outliers"] = hidden_outliers
         final_metrics["hidden_ref_planes"] = hidden_ref_planes
         final_metrics["fbx_file"] = os.path.basename(final_fbx)
         final_metrics["fbx_size_mb"] = round(os.path.getsize(final_fbx) / (1024 * 1024), 2)
@@ -268,7 +391,15 @@ def main():
                 d_meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
                 if d_meshes:
                     draft_metrics, d_center, d_radius = _collect_mesh_metrics(d_meshes)
-                    _assign_clay_materials(d_meshes)
+                    d_outliers = _detect_and_hide_outliers(d_meshes)
+                    d_visible = [o for o in d_meshes if not o.hide_render]
+                    if d_outliers and d_visible:
+                        _, d_center, d_radius = _collect_mesh_metrics(d_visible)
+                    d_hidden = _detect_and_hide_ref_planes(d_visible or d_meshes, scene_radius=d_radius)
+                    d_visible = [o for o in d_meshes if not o.hide_render]
+                    if d_hidden and d_visible:
+                        _, d_center, d_radius = _collect_mesh_metrics(d_visible)
+                    _assign_clay_materials(d_visible or d_meshes)
                     d_cam = _create_camera(d_center, d_radius)
                     draft_out = os.path.join(renders_dir, "5_初稿对比白模.png")
                     _aim_camera(d_cam, d_center, d_radius, -45.0, 30.0)

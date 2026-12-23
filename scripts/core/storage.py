@@ -10,6 +10,7 @@ SQLite 双轨制评分存储层
 import json
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -54,25 +55,27 @@ class ScoringStorage:
     def __init__(self, db_path: Optional[Path] = None):
         self.db_path = Path(db_path) if db_path else settings.DB_PATH
         self._is_smb = _is_network_path(self.db_path)
+        self._lock = threading.RLock()
         _safe_makedirs(self.db_path.parent)
         self._init_schema()
 
     @contextmanager
     def _connect(self):
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        # SMB 网络盘上使用 DELETE 日志模式，防止 WAL -shm 共享内存锁损坏；本地盘使用 WAL
-        journal_mode = "DELETE" if self._is_smb else "WAL"
-        conn.execute(f"PRAGMA journal_mode={journal_mode};")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        with self._lock:
+            conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+            conn.row_factory = sqlite3.Row
+            # SMB 网络盘上使用 DELETE 日志模式，防止 WAL -shm 共享内存锁损坏；本地盘使用 WAL
+            journal_mode = "DELETE" if self._is_smb else "WAL"
+            conn.execute(f"PRAGMA journal_mode={journal_mode};")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            try:
+                yield conn
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     def _init_schema(self):
         with self._connect() as conn:

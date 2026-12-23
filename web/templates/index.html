@@ -74,6 +74,8 @@
                 <select id="sortSelect" onchange="applyFilters()">
                     <option value="score_desc">分数 (高→低)</option>
                     <option value="score_asc">分数 (低→高)</option>
+                    <option value="id_asc">学号 (小→大)</option>
+                    <option value="id_desc">学号 (大→小)</option>
                     <option value="name_asc">名称 (A→Z)</option>
                     <option value="poly_desc">面数 (高→低)</option>
                 </select>
@@ -246,6 +248,30 @@
             }
         }
 
+        function getSortStudentId(w) {
+            const directId = String(w.student_id || '').trim();
+            if (directId) return directId;
+            if (Array.isArray(w.members) && w.members.length > 0) {
+                const memberIds = w.members
+                    .map(m => String(m.student_id || '').trim())
+                    .filter(Boolean)
+                    .sort((x, y) => x.localeCompare(y, undefined, { numeric: true, sensitivity: 'base' }));
+                if (memberIds.length > 0) return memberIds[0];
+            }
+            return '';
+        }
+
+        function compareStudentId(a, b, desc = false) {
+            const idA = getSortStudentId(a);
+            const idB = getSortStudentId(b);
+            if (!idA && !idB) return (a.folder_name || '').localeCompare(b.folder_name || '', 'zh-Hans-CN');
+            if (!idA) return 1;
+            if (!idB) return -1;
+            const cmp = idA.localeCompare(idB, undefined, { numeric: true, sensitivity: 'base' });
+            if (cmp !== 0) return desc ? -cmp : cmp;
+            return (a.folder_name || '').localeCompare(b.folder_name || '', 'zh-Hans-CN');
+        }
+
         function applyFilters() {
             const sortType = document.getElementById('sortSelect').value;
             const filterType = document.getElementById('filterSelect').value;
@@ -261,6 +287,8 @@
             filtered.sort((a, b) => {
                 if (sortType === 'score_desc') return (b.total_score || 0) - (a.total_score || 0);
                 if (sortType === 'score_asc') return (a.total_score || 0) - (b.total_score || 0);
+                if (sortType === 'id_asc') return compareStudentId(a, b, false);
+                if (sortType === 'id_desc') return compareStudentId(a, b, true);
                 if (sortType === 'poly_desc') return (b.poly_count || 0) - (a.poly_count || 0);
                 return (a.folder_name || '').localeCompare(b.folder_name || '', 'zh-Hans-CN');
             });
@@ -280,8 +308,28 @@
                     ? `${w.project_name} (${w.student_name})`
                     : w.project_name || w.folder_name;
                 const polyBadge = w.poly_count > 0
-                    ? `<span style="font-size:0.75rem;color:var(--text-secondary);margin-left:6px;">${(w.poly_count / 1000).toFixed(1)}k面</span>`
+                    ? `<span style="flex-shrink:0;font-size:0.75rem;color:var(--text-secondary);">${(w.poly_count / 1000).toFixed(1)}k面</span>`
                     : '';
+
+                let studentIdHtml = '';
+                let studentIdTitle = '';
+                if (CURRENT_TRACK === 'group') {
+                    const memberIds = (w.members || [])
+                        .map(m => m.student_id ? `${m.student_id}${m.student_name ? '(' + m.student_name + ')' : ''}` : '')
+                        .filter(Boolean);
+                    studentIdTitle = memberIds.join('、') || '未解析成员学号';
+                    studentIdHtml = memberIds.length
+                        ? `<span class="student-id-text" title="${esc(studentIdTitle)}">学号: <span class="student-id-pill">${esc(memberIds.join(' / '))}</span></span>`
+                        : '<span class="student-id-text">学号: 未解析</span>';
+                } else {
+                    const sid = String(w.student_id || '').trim();
+                    const classPrefix = CURRENT_TRACK === 'onsite' && w.class_name ? `${esc(w.class_name)} · ` : '';
+                    studentIdTitle = sid || '未解析学号';
+                    studentIdHtml = sid
+                        ? `<span class="student-id-text" title="${esc(studentIdTitle)}">${classPrefix}学号: <span class="student-id-pill">${esc(sid)}</span></span>`
+                        : `<span class="student-id-text">${classPrefix}学号: 未解析</span>`;
+                }
+
                 const thumbUrl = `/api/thumbnail/${encodeURIComponent(w.work_id)}`;
                 return `
                 <div class="group-card" data-work-id="${esc(w.work_id)}">
@@ -289,8 +337,12 @@
                     <div class="card-content" style="padding: 12px 15px;">
                         <div class="card-header" style="margin-bottom: 0; align-items: center; gap: 8px;">
                             <div class="rank" style="flex-shrink: 0;">#${idx + 1}${w.uses_ai ? '<span class="ai-mini-badge" title="声明使用了AI工具">🤖</span>' : ''}${w.is_blender ? '<span class="blender-mini-badge" title="包含Blender源文件">🟠</span>' : ''}${w.confirmed ? '<span class="confirmed-mini-badge" title="成绩已确认">✓</span>' : '<span class="unconfirmed-mini-badge" title="未确认">?</span>'}</div>
-                            <h3 class="group-name" title="${esc(w.folder_name)}" style="flex: 1; margin: 0; text-align: left;">${esc(displayTitle)}${polyBadge}</h3>
+                            <h3 class="group-name" title="${esc(w.folder_name)}" style="flex: 1; margin: 0; text-align: left;">${esc(displayTitle)}</h3>
                             <div class="score-badge" style="flex-shrink: 0;">${Math.round(w.total_score || 0)} 分</div>
+                        </div>
+                        <div class="card-meta-row">
+                            ${studentIdHtml}
+                            ${polyBadge}
                         </div>
                     </div>
                 </div>`;

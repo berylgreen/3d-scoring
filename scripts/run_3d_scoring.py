@@ -32,6 +32,7 @@ def main():
     parser.add_argument("--work-id", default=None, help="仅重评指定 work_id")
     parser.add_argument("--regrade", action="store_true", help="强制重新评分")
     parser.add_argument("--skip-fbx", action="store_true", help="跳过 FBX 几何体检/自动渲染")
+    parser.add_argument("--workers", type=int, default=None, help="LLM 并发线程数（覆盖 config.yaml llm_concurrency）")
     parser.add_argument("--inspect-only", action="store_true", help="仅同步目录并执行 FBX 体检/现场考察出图（不调用LLM）")
     parser.add_argument("--export-json", action="store_true", help="导出 JSON 快照备份")
     args = parser.parse_args()
@@ -53,6 +54,7 @@ def main():
         work_id=args.work_id,
         regrade=args.regrade,
         skip_fbx=args.skip_fbx,
+        max_workers=args.workers,
     )
 
 

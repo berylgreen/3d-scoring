@@ -17,7 +17,9 @@ maxbatch_exe: "D:\\Program Files\\Autodesk\\3ds Max 2022\\3dsmax.exe"
 
 # 评分行为配置
 enable_llm_grading: true
-api_delay_seconds: 5
+api_delay_seconds: 1
+llm_concurrency: 3       # LLM 并发评分线程数（中转站建议 2~3 防 503 渠道打满，设为 1 退化为串行）
+blender_concurrency: 3   # Blender 渲染/几何体检并发数（建议 2~4）
 
 # Web 服务安全配置（默认仅监听本机）
 web_host: "127.0.0.1"

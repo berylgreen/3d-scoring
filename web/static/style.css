@@ -205,6 +205,35 @@ body {
     text-overflow: ellipsis;
 }
 
+.card-meta-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
+.student-id-text {
+    font-family: Consolas, 'SFMono-Regular', Menlo, monospace;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+.student-id-pill {
+    display: inline-block;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    padding: 0 6px;
+    color: var(--text-primary);
+    font-size: 0.78rem;
+}
+
 .members-list {
     display: flex;
     flex-wrap: wrap;
@@ -342,15 +371,54 @@ body {
 
 .score-display {
     display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 18px;
+    padding: 16px;
+    background: linear-gradient(180deg, rgba(88, 166, 255, 0.06) 0%, rgba(255, 255, 255, 0.02) 100%);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+}
+
+.score-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.score-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.score-display .label {
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+}
+
+.score-value-wrap {
+    display: flex;
     align-items: baseline;
-    gap: 15px;
-    margin-bottom: 30px;
+    gap: 4px;
 }
 
 .score-display .value {
-    font-size: 3rem;
+    font-size: 2.75rem;
     font-weight: 700;
+    line-height: 1;
     color: var(--accent);
+    font-variant-numeric: tabular-nums;
+}
+
+.score-unit {
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+    font-weight: 500;
 }
 
 .score-row {
@@ -626,49 +694,51 @@ body {
 .edit-actions {
     display: flex;
     gap: 8px;
-    margin-left: auto;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.07);
     align-items: center;
 }
 
-/* 已确认标识 */
-.confirmed-badge {
+.edit-actions .btn {
+    flex: 1;
+    height: 34px;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    background: linear-gradient(135deg, #238636, #2ea043);
-    color: #fff;
-    padding: 4px 10px;
-    border-radius: 4px;
-    font-size: 0.8rem;
-    font-weight: 600;
-    box-shadow: 0 2px 8px rgba(35, 134, 54, 0.3);
-    animation: confirm-pulse 2s ease-in-out infinite;
+    justify-content: center;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: 0.82rem;
+    white-space: nowrap;
+    transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.12s ease;
 }
 
-@keyframes confirm-pulse {
-
-    0%,
-    100% {
-        box-shadow: 0 2px 8px rgba(35, 134, 54, 0.3);
-    }
-
-    50% {
-        box-shadow: 0 2px 12px rgba(35, 134, 54, 0.5);
-    }
+.edit-actions .btn:active:not(:disabled) {
+    transform: translateY(1px);
 }
 
-/* 未确认标识 */
-.unconfirmed-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    background: linear-gradient(135deg, #6e7681, #8b949e);
-    color: #fff;
-    padding: 4px 10px;
-    border-radius: 4px;
-    font-size: 0.8rem;
-    font-weight: 600;
-    box-shadow: 0 2px 8px rgba(110, 118, 129, 0.3);
+.edit-actions .btn-save-main {
+    flex: 1.25;
+}
+
+/* AI重评柔和紫色按钮 */
+.btn-ai {
+    background: rgba(139, 92, 246, 0.14);
+    color: #c4b5fd;
+    border: 1px solid rgba(139, 92, 246, 0.38);
+}
+
+.btn-ai:hover:not(:disabled) {
+    background: rgba(139, 92, 246, 0.24);
+    border-color: rgba(167, 139, 250, 0.65);
+    color: #ede9fe;
+}
+
+/* 已保存按钮状态 */
+.btn-saved {
+    background: rgba(35, 134, 54, 0.16);
+    color: #3fb950;
+    border: 1px solid rgba(63, 185, 80, 0.4);
+    cursor: default;
 }
 
 .edit-input {
@@ -684,7 +754,8 @@ body {
 }
 
 textarea.edit-input {
-    overflow-y: hidden;
+    overflow-y: auto;
+    resize: vertical;
 }
 
 .score-row .edit-input {

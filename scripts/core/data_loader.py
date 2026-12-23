@@ -161,29 +161,38 @@ def collect_works_from_disk(track: str) -> List[Dict]:
 # ==============================================================================
 # 现场考察 zip 归组、编码兼容解压与目录扫描
 # ==============================================================================
-def parse_onsite_zip_name(filename: str) -> Optional[Dict[str, str]]:
+def parse_onsite_zip_name(filename: str, default_stage: str = "unknown") -> Optional[Dict[str, str]]:
     """
     解析现场考察 zip 命名（全面兼容真实学生变体）：
     - 124722026094_张淇_终稿.zip
     - 124722026095张钰.zip
-    - 124722026096汪志堂第二次.zip
+    - 124722026096第一次汪志堂.zip
     - 124722026098林荣超第一次.zip
     - 124722026118 黄依婷 最终版.zip
     """
     stem = Path(filename).stem.strip()
-    m = re.match(r'^(\d{8,16})[_\-\s—+]*([\u4e00-\u9fa5·]{2,4})(.*)$', stem)
-    if not m:
+    m_sid = re.match(r'^(\d{8,16})(.*)$', stem)
+    if not m_sid:
         return None
-    sid = m.group(1).strip()
-    sname = m.group(2).strip()
-    rest = m.group(3).strip()
+    sid = m_sid.group(1).strip()
+    rest = m_sid.group(2).strip()
 
     if re.search(r'(初稿|第一次|第1次|一稿|draft)', rest, re.IGNORECASE):
         stage = "draft"
     elif re.search(r'(终稿|最终|第二次|第2次|二稿|final)', rest, re.IGNORECASE):
         stage = "final"
     else:
-        stage = "unknown"
+        stage = default_stage
+
+    # 剥离阶段关键词后再提取学生姓名，兼容“124722026096第一次汪志堂.zip”
+    cleaned = re.sub(
+        r'(初稿|终稿|最终版|最终|第一次|第1次|第二次|第2次|一稿|二稿|draft|final)',
+        ' ',
+        rest,
+        flags=re.IGNORECASE,
+    )
+    m_name = re.search(r'([\u4e00-\u9fa5·]{2,4})', cleaned)
+    sname = m_name.group(1).strip() if m_name else sid
 
     return {"student_id": sid, "student_name": sname, "stage": stage}
 
@@ -226,8 +235,8 @@ def collect_onsite_works_from_disk() -> List[Dict]:
     if not root_dir.exists() or not root_dir.is_dir():
         return []
 
-    # 识别班级子目录：若同班存在 X班_output，优先用 _output 避免重复扫描
-    class_dirs: Dict[str, Path] = {}
+    # 识别班级子目录：支持同班存在多个 _output 目录（如 2班_初稿_output + 2班_终稿_output）合并扫描
+    raw_class_dirs: Dict[str, List[Path]] = {}
     for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
         if not entry.is_dir() or entry.name in IGNORE_DIRS:
             continue
@@ -235,35 +244,54 @@ def collect_onsite_works_from_disk() -> List[Dict]:
         if not m_cls:
             continue
         cls_name = m_cls.group(1)
-        if cls_name not in class_dirs or "output" in entry.name.lower():
-            class_dirs[cls_name] = entry
+        raw_class_dirs.setdefault(cls_name, []).append(entry)
+
+    class_dirs: Dict[str, List[Path]] = {}
+    for cls_name, dirs in raw_class_dirs.items():
+        output_dirs = [d for d in dirs if "output" in d.name.lower()]
+        class_dirs[cls_name] = output_dirs if output_dirs else dirs
 
     results: List[Dict] = []
-    for cls_name, cls_dir in sorted(class_dirs.items()):
+    for cls_name, dir_list in sorted(class_dirs.items()):
         exam_cfg = settings.RUBRIC.get_class_exam_config(cls_name)
         exam_title = exam_cfg.get("title", f"{cls_name}现场考察")
         ref_img = exam_cfg.get("reference_image", "")
 
-        # 按学号归组所有 zip
+        # 按学号合并归组同班全部目录下的 zip（自动结合目录名推断初稿/终稿阶段）
         grouped: Dict[str, Dict] = {}
-        for zp in sorted(cls_dir.glob("*.zip"), key=lambda p: p.stat().st_mtime):
-            parsed = parse_onsite_zip_name(zp.name)
-            if not parsed:
-                continue
-            sid = parsed["student_id"]
-            rec = grouped.setdefault(sid, {
-                "student_id": sid,
-                "student_name": parsed["student_name"],
-                "draft_zips": [],
-                "final_zips": [],
-                "unknown_zips": [],
-            })
-            if parsed["stage"] == "draft":
-                rec["draft_zips"].append(zp)
-            elif parsed["stage"] == "final":
-                rec["final_zips"].append(zp)
+        for cls_dir in dir_list:
+            dir_name = cls_dir.name
+            if re.search(r'(初稿|第一次|第1次|draft)', dir_name, re.IGNORECASE):
+                dir_default_stage = "draft"
+            elif re.search(r'(终稿|最终|第二次|第2次|final)', dir_name, re.IGNORECASE):
+                dir_default_stage = "final"
             else:
-                rec["unknown_zips"].append(zp)
+                dir_default_stage = "unknown"
+
+            for zp in sorted(cls_dir.glob("*.zip"), key=lambda p: p.stat().st_mtime):
+                parsed = parse_onsite_zip_name(zp.name, default_stage=dir_default_stage)
+                if not parsed:
+                    continue
+                sid = parsed["student_id"]
+                rec = grouped.setdefault(sid, {
+                    "student_id": sid,
+                    "student_name": parsed["student_name"],
+                    "draft_zips": [],
+                    "final_zips": [],
+                    "unknown_zips": [],
+                })
+                # 优先保留不含数字/更规整的中文姓名
+                if rec["student_name"] == sid and parsed["student_name"] != sid:
+                    rec["student_name"] = parsed["student_name"]
+
+                # 若目录明确标记为初稿/终稿，以目录阶段为准（避免学生初稿包误命名或终稿包未标阶段）
+                stage = dir_default_stage if dir_default_stage != "unknown" else parsed["stage"]
+                if stage == "draft":
+                    rec["draft_zips"].append(zp)
+                elif stage == "final":
+                    rec["final_zips"].append(zp)
+                else:
+                    rec["unknown_zips"].append(zp)
 
         for sid, rec in sorted(grouped.items()):
             sname = rec["student_name"]
