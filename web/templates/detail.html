@@ -362,20 +362,26 @@
             const srcList = document.getElementById('sourceFilesList');
             srcSection.classList.remove('hidden');
             if (srcFiles.length) {
-                srcList.innerHTML = srcFiles.map(f => `
+                srcList.innerHTML = srcFiles.map(f => {
+                    const stageBadge = f.stage_label
+                        ? `<span class="source-stage-badge source-stage-${esc(f.stage || 'default')}">${esc(f.stage_label)}</span>`
+                        : '';
+                    return `
                     <div class="max-file-item">
                         <div class="max-file-info">
                             <span class="max-file-icon">📄</span>
-                            <span class="max-file-name">${esc(f.name)}</span>
+                            ${stageBadge}
+                            <span class="max-file-name" title="${esc(f.name)}">${esc(f.name)}</span>
                             <span class="max-file-size">${esc(f.size)}</span>
                         </div>
                         <button class="btn btn-primary btn-sm open-file-btn" data-path="${esc(f.path)}">🚀 打开</button>
-                    </div>`).join('');
+                    </div>`;
+                }).join('');
                 srcList.querySelectorAll('.open-file-btn').forEach(btn => {
                     btn.addEventListener('click', () => openLocalFile(btn.dataset.path));
                 });
             } else {
-                srcList.innerHTML = '<div class="no-files-hint">未检测到 3D 源文件</div>';
+                srcList.innerHTML = '<div class="no-files-hint">未检测到工程源文件</div>';
             }
             document.getElementById('openFolderBtn').classList.toggle('hidden', !w.folder_path);
 

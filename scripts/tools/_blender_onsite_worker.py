@@ -47,6 +47,22 @@ def _setup_workbench_render(res: int = 1024):
     shading.cavity_valley_factor = 0.8
 
 
+def _remove_imported_lights_and_cameras():
+    """清理 FBX 导入自带的灯光、相机对象以及灯光代理网格，避免干扰白模渲染与包围盒"""
+    removed = []
+    light_proxy_kw = ("vraylight", "arnoldlight", "photometric", "skylight", "targetdirect", "targetspot", "freedirect", "freespot", "omnilight", "灯光")
+    for obj in list(bpy.context.scene.objects):
+        if obj.type in ("LIGHT", "CAMERA"):
+            removed.append(f"{obj.type}:{obj.name}")
+            bpy.data.objects.remove(obj, do_unlink=True)
+        elif obj.type == "MESH":
+            nl = obj.name.lower()
+            if any(k in nl for k in light_proxy_kw):
+                removed.append(f"LIGHT_MESH:{obj.name}")
+                bpy.data.objects.remove(obj, do_unlink=True)
+    return removed
+
+
 def _is_finite_vec(v: Vector, limit: float = 1e6) -> bool:
     return (
         math.isfinite(v.x) and math.isfinite(v.y) and math.isfinite(v.z)
@@ -56,13 +72,12 @@ def _is_finite_vec(v: Vector, limit: float = 1e6) -> bool:
 
 def _detect_and_hide_outliers(mesh_objs):
     """
-    检测并隐藏：
+    检测并隐藏（最多迭代 2 轮，消除多层远距离杂物对中位数的阶梯污染）：
     1. 坐标爆炸/NaN/Inf 的损坏网格（防止把相机拉到无穷远导致白屏/灰屏）
-    2. 远离主体建筑群的孤立杂物（距主体中位数中心超过 P80 核心半径 3.5 倍的少量离群对象）
+    2. 远离主体建筑群的孤立杂物（按 P50/P80 距离断层判定；对物理尺寸远小于主体的迷你件不因高分段面数而放过）
     """
     hidden = []
     valid_records = []
-    total_polys = 0
 
     for obj in mesh_objs:
         wpts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
@@ -80,36 +95,53 @@ def _detect_and_hide_outliers(mesh_objs):
             hidden.append(obj.name)
             continue
         npoly = len(obj.data.polygons)
-        total_polys += npoly
-        valid_records.append((obj, (omin + omax) * 0.5, npoly))
+        max_dim = max(wsize.x, wsize.y, wsize.z)
+        valid_records.append((obj, (omin + omax) * 0.5, npoly, max_dim))
 
-    if len(valid_records) < 5:
-        return hidden
+    # 最多 2 轮迭代清理（应对 4800m + 250m 多层离群杂物）
+    for _ in range(2):
+        active = [r for r in valid_records if not r[0].hide_render]
+        if len(active) < 5:
+            break
 
-    xs = sorted(r[1].x for r in valid_records)
-    ys = sorted(r[1].y for r in valid_records)
-    zs = sorted(r[1].z for r in valid_records)
-    mid = len(valid_records) // 2
-    med = Vector((xs[mid], ys[mid], zs[mid]))
+        xs = sorted(r[1].x for r in active)
+        ys = sorted(r[1].y for r in active)
+        zs = sorted(r[1].z for r in active)
+        mid = len(active) // 2
+        med = Vector((xs[mid], ys[mid], zs[mid]))
 
-    dists = [(r[0], (r[1] - med).length, r[2]) for r in valid_records]
-    sorted_d = sorted(x[1] for x in dists)
-    p80 = sorted_d[min(len(sorted_d) - 1, int(len(sorted_d) * 0.80))]
-    core_radius = max(p80, 1e-4)
+        total_polys = sum(r[2] for r in active)
+        dists = [(r[0], (r[1] - med).length, r[2], r[3]) for r in active]
+        sorted_d = sorted(x[1] for x in dists)
+        p50 = max(sorted_d[len(sorted_d) // 2], 1e-4)
+        p80 = sorted_d[min(len(sorted_d) - 1, int(len(sorted_d) * 0.80))]
+        p95 = sorted_d[min(len(sorted_d) - 1, int(len(sorted_d) * 0.95))]
+        core_radius = max(p80, 1e-4)
 
-    # 候选孤立远距离物体：
-    # 1) 绝对远：距主体中心 > 2.8 倍 P80 核心半径
-    # 2) 明显空间断层：距主体中心 > 2.0 倍 P80 且与主体最远正常点（P95）拉开 > 1.5 倍断层
-    p95 = sorted_d[min(len(sorted_d) - 1, int(len(sorted_d) * 0.95))]
-    gap_threshold = max(core_radius * 2.0, p95 * 1.5)
-    candidates = [
-        obj for obj, d, npoly in dists
-        if (d > core_radius * 2.8 or d > gap_threshold)
-        and (total_polys == 0 or npoly < total_polys * 0.15)
-    ]
-    # 安全阀：离群物体占比不超过 15% 才隐藏，避免极端分布误杀主体
-    if candidates and len(candidates) <= max(2, int(len(valid_records) * 0.15)):
-        for obj in candidates:
+        # 主体核心区内最大对象尺寸（用于区分远方迷你高面小件 vs 真正大建筑）
+        core_objs = [x for x in dists if x[1] <= p50 * 2.5]
+        body_max_dim = max((x[3] for x in core_objs), default=1.0)
+
+        gap_threshold = max(core_radius * 2.0, p95 * 1.5)
+        candidates = []
+        for obj, d, npoly, max_dim in dists:
+            is_far = (d > p50 * 5.0) or (d > core_radius * 2.8) or (d > gap_threshold)
+            if not is_far:
+                continue
+            is_tiny_prop = max_dim < body_max_dim * 0.35
+            is_low_poly = (total_polys == 0) or (npoly < total_polys * 0.20)
+            if is_tiny_prop or is_low_poly:
+                candidates.append((obj, npoly, is_tiny_prop))
+
+        if not candidates or len(candidates) > max(2, int(len(active) * 0.45)):
+            break
+
+        # 安全阀：非迷你件的离群总面数不能超过 25%（迷你小件无论面数多少均可安全隐藏）
+        non_tiny_polys = sum(p for _, p, tiny in candidates if not tiny)
+        if total_polys > 0 and non_tiny_polys >= total_polys * 0.25:
+            break
+
+        for obj, _, _ in candidates:
             obj.hide_render = True
             obj.hide_viewport = True
             hidden.append(obj.name)
@@ -359,6 +391,7 @@ def main():
         _clear_scene()
         _setup_workbench_render(res=1024)
         bpy.ops.import_scene.fbx(filepath=final_fbx)
+        removed_lights = _remove_imported_lights_and_cameras()
 
         mesh_objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
         if not mesh_objs:
@@ -378,6 +411,8 @@ def main():
             _, center, radius = _collect_mesh_metrics(visible_meshes)
         final_metrics["hidden_outliers"] = hidden_outliers
         final_metrics["hidden_ref_planes"] = hidden_ref_planes
+        if removed_lights:
+            final_metrics["removed_lights"] = removed_lights
         final_metrics["fbx_file"] = os.path.basename(final_fbx)
         final_metrics["fbx_size_mb"] = round(os.path.getsize(final_fbx) / (1024 * 1024), 2)
         _assign_clay_materials(visible_meshes or mesh_objs)
@@ -415,6 +450,7 @@ def main():
                 _clear_scene()
                 _setup_workbench_render(res=768)
                 bpy.ops.import_scene.fbx(filepath=draft_fbx)
+                _remove_imported_lights_and_cameras()
                 d_meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
                 if d_meshes:
                     draft_metrics, d_center, d_radius = _collect_mesh_metrics(d_meshes)

@@ -107,7 +107,7 @@
         const CURRENT_TRACK = "{{ track }}";
         let allWorks = [];
         let jobPollTimer = null;
-        let lastProgressKey = '';
+        let lastProgressKey = null;
 
         function esc(str) {
             return String(str ?? '')
@@ -196,7 +196,9 @@
                 logBox.scrollTop = logBox.scrollHeight;
 
                 const curKey = `${p.graded}_${p.inspected}_${data.running}`;
-                if (curKey !== lastProgressKey) {
+                if (lastProgressKey === null) {
+                    lastProgressKey = curKey;
+                } else if (curKey !== lastProgressKey) {
                     lastProgressKey = curKey;
                     loadWorks();
                 }

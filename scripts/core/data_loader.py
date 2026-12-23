@@ -18,7 +18,8 @@ from core.storage import get_storage
 
 VIDEO_EXTENSIONS = settings.VIDEO_EXTENSIONS
 IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png", ".bmp", ".webp"]
-SOURCE_3D_EXTENSIONS = [".max", ".blend", ".ma", ".mb", ".c4d", ".fbx"]
+PROJECT_3D_EXTENSIONS = [".max", ".blend", ".ma", ".mb", ".c4d"]
+SOURCE_3D_EXTENSIONS = PROJECT_3D_EXTENSIONS + [".fbx"]
 
 IGNORE_DIRS = {
     "__pycache__", ".git", ".vscode", "node_modules", "Library", "Logs",
@@ -399,22 +400,112 @@ def find_fbx_files(folder_path: str) -> List[str]:
     return [str(p) for p in all_fbx]
 
 
-def find_source_3d_files(folder_path: str) -> List[Dict[str, str]]:
-    """查找 .max/.blend/.ma/.mb/.c4d/.fbx 源文件列表"""
+def _get_zip_member_basenames(zip_path: str) -> Optional[set]:
+    """读取当前有效 zip 包内的文件名集合，用于过滤缓存目录中被覆盖的历史残留文件"""
+    if not zip_path or not os.path.exists(zip_path):
+        return None
+    try:
+        names = set()
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                raw_name = info.filename
+                if not (info.flag_bits & 0x800):
+                    try:
+                        raw_name = raw_name.encode("cp437").decode("gbk")
+                    except Exception:
+                        pass
+                base = os.path.basename(raw_name.replace("\\", "/"))
+                if base:
+                    names.add(base.lower())
+        return names
+    except Exception:
+        return None
+
+
+def _is_backup_source_file(p: Path) -> bool:
+    """判断是否为自动备份或恢复类历史文件"""
+    lower_name = p.name.lower()
+    lower_parent = p.parent.name.lower()
+    backup_tokens = ("autoback", "backup", "recover", "_bak", ".bak")
+    return any(tok in lower_name or tok in lower_parent for tok in backup_tokens)
+
+
+def _pick_primary_project_file(stage_dir: Path, zip_path: str = "") -> Optional[Path]:
+    """从单阶段目录（final / draft）中选取当前唯一有效的工程源文件，排除被覆盖的历史版本"""
+    if not stage_dir.exists() or not stage_dir.is_dir():
+        return None
+    candidates = _fast_rglob(str(stage_dir), PROJECT_3D_EXTENSIONS)
+    if not candidates:
+        return None
+
+    # 优先严格匹配当前有效 zip 内的成员，剔除历史覆盖解压残留
+    valid_names = _get_zip_member_basenames(zip_path)
+    if valid_names is not None:
+        matched = [p for p in candidates if p.name.lower() in valid_names]
+        if matched:
+            candidates = matched
+
+    # 剔除自动备份文件
+    non_backup = [p for p in candidates if not _is_backup_source_file(p)]
+    if non_backup:
+        candidates = non_backup
+
+    # 若仍存在多个候选，按修改时间最新、文件体积最大选取主工程文件
+    candidates.sort(key=lambda p: (p.stat().st_mtime, p.stat().st_size), reverse=True)
+    return candidates[0]
+
+
+def _format_source_file_entry(f: Path, stage: str = "", stage_label: str = "") -> Dict[str, str]:
+    size_mb = f.stat().st_size / (1024 * 1024)
+    entry = {
+        "name": f.name,
+        "path": str(f),
+        "size": f"{size_mb:.1f} MB",
+        "ext": f.suffix.lower(),
+    }
+    if stage:
+        entry["stage"] = stage
+    if stage_label:
+        entry["stage_label"] = stage_label
+    return entry
+
+
+def find_source_3d_files(
+    folder_path: str,
+    track: str = "individual",
+    onsite_meta: Optional[Dict] = None,
+) -> List[Dict[str, str]]:
+    """
+    查找工程源文件列表（.max/.blend/.ma/.mb/.c4d，不含 .fbx）：
+    - onsite 轨道：仅返回当前有效的终版与初版工程源文件（最多各 1 个），自动过滤被覆盖的历史版本；
+    - 个人/小组轨道：返回工程源文件，过滤自动备份类历史文件。
+    """
     if not folder_path or not os.path.exists(folder_path):
         return []
-    files = _fast_rglob(folder_path, SOURCE_3D_EXTENSIONS)
+
+    if track == "onsite":
+        root = Path(folder_path)
+        om = onsite_meta or {}
+        result: List[Dict[str, str]] = []
+
+        final_file = _pick_primary_project_file(root / "final", om.get("final_zip", ""))
+        if final_file:
+            result.append(_format_source_file_entry(final_file, stage="final", stage_label="终版"))
+
+        if om.get("has_draft", True):
+            draft_file = _pick_primary_project_file(root / "draft", om.get("draft_zip", ""))
+            if draft_file:
+                result.append(_format_source_file_entry(draft_file, stage="draft", stage_label="初版"))
+        return result
+
+    files = _fast_rglob(folder_path, PROJECT_3D_EXTENSIONS)
+    non_backup = [p for p in files if not _is_backup_source_file(p)]
+    if non_backup:
+        files = non_backup
     files.sort(key=lambda x: x.stat().st_size, reverse=True)
-    result = []
-    for f in files:
-        size_mb = f.stat().st_size / (1024 * 1024)
-        result.append({
-            "name": f.name,
-            "path": str(f),
-            "size": f"{size_mb:.1f} MB",
-            "ext": f.suffix.lower(),
-        })
-    return result
+    return [_format_source_file_entry(f) for f in files]
 
 
 def find_video_file(folder_path: str) -> Optional[str]:

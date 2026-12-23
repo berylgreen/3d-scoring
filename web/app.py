@@ -37,6 +37,11 @@ app.config["JSON_AS_ASCII"] = False
 
 # 全局批处理任务状态（防止并发重复触发，支持 Web 端实时轮询进度与日志）
 _job_lock = threading.Lock()
+_track_sync_locks = {
+    "individual": threading.Lock(),
+    "group": threading.Lock(),
+    "onsite": threading.Lock(),
+}
 _job_state = {
     "proc": None,
     "running": False,
@@ -136,7 +141,19 @@ def api_rubric():
 @app.route("/api/sync", methods=["POST"])
 def api_sync():
     try:
-        count = sync_disk_to_db()
+        payload = request.get_json(silent=True) or {}
+        track = payload.get("track")
+        if track in ("individual", "group", "onsite"):
+            with _track_sync_locks[track]:
+                count = sync_disk_to_db(tracks=[track])
+        else:
+            count = 0
+            target_tracks = ["individual", "group"]
+            if settings.RUBRIC.has_onsite_track:
+                target_tracks.append("onsite")
+            for t in target_tracks:
+                with _track_sync_locks[t]:
+                    count += sync_disk_to_db(tracks=[t])
         return jsonify({"success": True, "synced_count": count})
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
@@ -247,8 +264,16 @@ def api_works():
     storage = get_storage()
     works = storage.list_works(track=None if track == "all" else track)
     if not works:
-        sync_disk_to_db()
-        works = storage.list_works(track=None if track == "all" else track)
+        # 仅按当前请求轨道做增量同步，避免空轨道（如尚未提交的小组作品）误触发全量 SMB/现场考察扫描
+        if track in _track_sync_locks:
+            with _track_sync_locks[track]:
+                works = storage.list_works(track=track)
+                if not works:
+                    sync_disk_to_db(tracks=[track])
+                    works = storage.list_works(track=track)
+        else:
+            sync_disk_to_db()
+            works = storage.list_works(track=None)
 
     works.sort(key=lambda x: (x.get("total_score", 0), x.get("folder_name", "")), reverse=True)
     return jsonify({"success": True, "data": works})
@@ -352,7 +377,11 @@ def api_work_detail(work_id):
 
     media = {
         "effect_images": effect_images_meta,
-        "source_files": find_source_3d_files(folder_path),
+        "source_files": find_source_3d_files(
+            folder_path,
+            track=track,
+            onsite_meta=work.get("onsite_meta"),
+        ),
         "fbx_files": fbx_entries,
     }
     if settings.RUBRIC.supports_video:

@@ -997,6 +997,30 @@ textarea.edit-input {
     white-space: nowrap;
 }
 
+.source-stage-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.source-stage-final {
+    background: rgba(88, 166, 255, 0.18);
+    color: #79c0ff;
+    border: 1px solid rgba(88, 166, 255, 0.4);
+}
+
+.source-stage-draft {
+    background: rgba(139, 148, 158, 0.18);
+    color: #c9d1d9;
+    border: 1px solid rgba(139, 148, 158, 0.35);
+}
+
 /* Effect Images Grid */
 .effect-images-grid {
     display: grid;
