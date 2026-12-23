@@ -391,12 +391,18 @@ def sync_disk_to_db(tracks: Optional[List[str]] = None) -> int:
 # 媒体与源文件定位
 # ==============================================================================
 def find_fbx_files(folder_path: str) -> List[str]:
-    """查找作品目录下的 .fbx 文件（优先 01_源文件 目录）"""
+    """查找作品目录下的 .fbx 文件（优先 *_opensubdiv.fbx 与 01_源文件 目录）"""
     if not folder_path or not os.path.exists(folder_path):
         return []
     all_fbx = _fast_rglob(folder_path, [".fbx"])
-    # 优先排在 01_源文件 下的文件
-    all_fbx.sort(key=lambda p: (0 if "源文件" in str(p.parent) else 1, -p.stat().st_size))
+    # 优先选用 3ds Max 无损转换后的 *_opensubdiv.fbx，其次 01_源文件 目录，再按体积降序
+    all_fbx.sort(
+        key=lambda p: (
+            0 if p.name.lower().endswith("_opensubdiv.fbx") else 1,
+            0 if "源文件" in str(p.parent) else 1,
+            -p.stat().st_size,
+        )
+    )
     return [str(p) for p in all_fbx]
 
 
@@ -506,6 +512,58 @@ def find_source_3d_files(
         files = non_backup
     files.sort(key=lambda x: x.stat().st_size, reverse=True)
     return [_format_source_file_entry(f) for f in files]
+
+
+def find_primary_max_file(
+    folder_path: str,
+    track: str = "individual",
+    onsite_meta: Optional[Dict] = None,
+) -> str:
+    """
+    按轨道定位作品的主 .max 源文件（过滤自动备份文件）：
+    - onsite 轨道：优先定位终稿 final/ 目录下的有效 .max 文件；
+    - individual / group 轨道：优先 01_源文件 目录，其次按文件体积降序。
+    """
+    if track == "onsite":
+        om = onsite_meta or {}
+        final_fbx = om.get("final_fbx", "")
+        renders_dir = om.get("renders_dir", "")
+        if final_fbx:
+            final_dir = Path(final_fbx).parent
+        elif renders_dir:
+            final_dir = Path(renders_dir).parent / "final"
+        elif folder_path:
+            final_dir = Path(folder_path) / "final"
+        else:
+            return ""
+
+        if not final_dir.exists() or not final_dir.is_dir():
+            return ""
+
+        candidates = _fast_rglob(str(final_dir), [".max"])
+        if not candidates:
+            return ""
+        valid_names = _get_zip_member_basenames(om.get("final_zip", ""))
+        if valid_names is not None:
+            matched = [p for p in candidates if p.name.lower() in valid_names]
+            if matched:
+                candidates = matched
+        non_backup = [p for p in candidates if not _is_backup_source_file(p)]
+        if non_backup:
+            candidates = non_backup
+        candidates.sort(key=lambda p: (p.stat().st_mtime, p.stat().st_size), reverse=True)
+        return str(candidates[0])
+
+    if not folder_path or not os.path.exists(folder_path):
+        return ""
+    candidates = _fast_rglob(folder_path, [".max"])
+    if not candidates:
+        return ""
+    non_backup = [p for p in candidates if not _is_backup_source_file(p)]
+    if non_backup:
+        candidates = non_backup
+    candidates.sort(key=lambda p: (0 if "源文件" in str(p.parent) else 1, -p.stat().st_size))
+    return str(candidates[0])
 
 
 def find_video_file(folder_path: str) -> Optional[str]:

@@ -23,6 +23,7 @@ from core.data_loader import (
     find_docx_file,
     find_effect_images,
     find_fbx_files,
+    find_primary_max_file,
     find_source_3d_files,
     find_thumbnail,
     find_video_file,
@@ -30,6 +31,7 @@ from core.data_loader import (
 )
 from core.storage import get_storage
 from tools.inspect_fbx import inspect_work_folder
+from tools.max_reexport_fbx import export_fbx_from_max
 from tools.render_onsite_fbx import render_and_inspect_onsite
 
 app = Flask(__name__)
@@ -37,6 +39,7 @@ app.config["JSON_AS_ASCII"] = False
 
 # 全局批处理任务状态（防止并发重复触发，支持 Web 端实时轮询进度与日志）
 _job_lock = threading.Lock()
+_max_export_lock = threading.Lock()
 _track_sync_locks = {
     "individual": threading.Lock(),
     "group": threading.Lock(),
@@ -427,6 +430,73 @@ def api_work_inspect_fbx(work_id):
         metrics = inspect_work_folder(work["folder_path"])
     storage.save_fbx_metrics(work_id, metrics)
     return jsonify({"success": True, "fbx_metrics": metrics})
+
+
+@app.route("/api/work/<path:work_id>/export-fbx-from-max", methods=["POST"])
+def api_work_export_fbx_from_max(work_id):
+    """调用 3ds Max 脚本从 .max 源文件导出四边面 FBX，并默认联动执行一次几何体检"""
+    storage = get_storage()
+    work = storage.get_work(work_id)
+    if not work:
+        return jsonify({"success": False, "error": "Work not found"}), 404
+
+    max_file = find_primary_max_file(
+        work["folder_path"],
+        track=work["track"],
+        onsite_meta=work.get("onsite_meta"),
+    )
+    if not max_file or not os.path.exists(max_file):
+        return jsonify({"success": False, "error": "未找到可用的 .max 源文件（仅提交了其他格式或源文件缺失）"}), 400
+
+    if not _max_export_lock.acquire(blocking=False):
+        return jsonify({"success": False, "error": "已有 3ds Max 导出任务正在运行，请等待当前导出完成后重试"}), 409
+
+    payload = request.get_json(silent=True) or {}
+    auto_inspect = bool(payload.get("auto_inspect", True))
+
+    try:
+        export_res = export_fbx_from_max(max_file=max_file, timeout_sec=240)
+        status = export_res.get("status", "error")
+        out_fbx = export_res.get("out_fbx", "")
+
+        if status != "reexported" or not out_fbx or not os.path.exists(out_fbx):
+            err_map = {
+                "no_maxbatch": export_res.get("error") or "未找到 3ds Max 可执行文件，请检查 config.yaml",
+                "missing_max": "未找到可用的 .max 源文件",
+                "load_failed": f"3ds Max 打开场景失败: {os.path.basename(max_file)}",
+                "export_failed": f"3ds Max 导出 FBX 失败: {os.path.basename(max_file)}",
+                "timeout": "3ds Max 导出超时 (240s)",
+            }
+            err_msg = err_map.get(status) or export_res.get("error") or f"导出异常 (status={status})"
+            return jsonify({"success": False, "error": err_msg, "status": status}), 500
+
+        onsite_meta = work.get("onsite_meta") or {}
+        if work["track"] == "onsite":
+            updated_meta = storage.update_onsite_meta(work_id, {"final_fbx": out_fbx})
+            if updated_meta is not None:
+                onsite_meta = updated_meta
+
+        metrics = work.get("fbx_metrics")
+        if auto_inspect:
+            if work["track"] == "onsite":
+                metrics = render_and_inspect_onsite(onsite_meta, allow_max_reexport=False)
+            else:
+                metrics = inspect_work_folder(work["folder_path"])
+            if metrics and metrics.get("status") == "ok" and export_res.get("turbo_count", 0) > 0:
+                metrics["turbosmooth_replaced"] = True
+                metrics["turbosmooth_count"] = export_res.get("turbo_count", 0)
+            storage.save_fbx_metrics(work_id, metrics)
+
+        return jsonify({
+            "success": True,
+            "max_file": os.path.basename(max_file),
+            "out_fbx": os.path.basename(out_fbx),
+            "turbo_count": export_res.get("turbo_count", 0),
+            "replaced_objects": export_res.get("replaced_objects", 0),
+            "fbx_metrics": metrics,
+        })
+    finally:
+        _max_export_lock.release()
 
 
 @app.route("/api/work/<path:work_id>/regrade", methods=["POST"])

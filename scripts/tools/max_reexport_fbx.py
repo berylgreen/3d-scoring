@@ -127,3 +127,45 @@ def check_and_reexport_single_max(
         timeout_sec=timeout_sec,
     )
     return results[0] if results else {"status": "error"}
+
+
+def export_fbx_from_max(
+    max_file: str,
+    out_fbx: str = "",
+    timeout_sec: int = 180,
+) -> Dict[str, Any]:
+    """
+    强制调用 3ds Max 从指定 .max 源文件导出四边面 FBX：
+    - 无论目录是否已有 FBX、场景是否含 TurboSmooth，均执行导出；
+    - 若场景含 TurboSmooth，自动原地替换为 OpenSubdiv 并关闭 Triangulate；
+    - 默认输出为同目录 `<stem>_opensubdiv.fbx`，绝不覆盖学生原始提交文件。
+    """
+    if not max_file or not os.path.exists(max_file):
+        return {"status": "missing_max", "error": "未找到可用的 .max 源文件"}
+
+    maxbatch_exe = settings.MAXBATCH_EXE
+    if not maxbatch_exe or not os.path.exists(maxbatch_exe):
+        return {
+            "status": "no_maxbatch",
+            "error": f"未找到 3ds Max 可执行文件，请检查 config.yaml 中的 maxbatch_exe: {maxbatch_exe}",
+        }
+
+    if not out_fbx:
+        base_dir = os.path.dirname(max_file)
+        stem = Path(max_file).stem.rstrip(".")
+        out_fbx = os.path.join(base_dir, f"{stem}_opensubdiv.fbx")
+
+    results = batch_check_and_reexport_max(
+        [
+            {
+                "work_id": os.path.basename(max_file),
+                "max_file": max_file,
+                "out_fbx": out_fbx,
+                "has_existing_fbx": False,
+            }
+        ],
+        timeout_sec=timeout_sec,
+    )
+    res = results[0] if results else {"status": "error", "error": "3ds Max 未返回执行结果"}
+    res.setdefault("max_file", max_file)
+    return res

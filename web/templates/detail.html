@@ -78,7 +78,10 @@
             <div class="fbx-card" id="fbxCard">
                 <h4>
                     <span>📐 FBX 几何体检</span>
-                    <button class="btn btn-secondary btn-sm" id="inspectFbxBtn" onclick="inspectFbx()">重新体检</button>
+                    <span style="display:inline-flex; gap:6px; align-items:center;">
+                        <button class="btn btn-secondary btn-sm" id="exportMaxFbxBtn" onclick="exportFbxFromMax()" title="调用 3ds Max 脚本从 .max 源文件导出四边面 FBX 并自动重新体检">Max导出FBX</button>
+                        <button class="btn btn-secondary btn-sm" id="inspectFbxBtn" onclick="inspectFbx()">重新体检</button>
+                    </span>
                 </h4>
                 <div id="fbxBody">加载中...</div>
             </div>
@@ -590,7 +593,9 @@
 
         async function inspectFbx() {
             const btn = document.getElementById('inspectFbxBtn');
+            const exportBtn = document.getElementById('exportMaxFbxBtn');
             btn.disabled = true;
+            if (exportBtn) exportBtn.disabled = true;
             btn.innerText = '体检中...';
             try {
                 const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/inspect-fbx`, { method: 'POST' });
@@ -600,15 +605,59 @@
                     // 重新拉取最新视图槽位并附加时间戳破除浏览器图片缓存
                     const detailRes = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}`);
                     const detailData = await detailRes.json();
-                    if (detailData && detailData.media && detailData.media.effect_images) {
-                        renderEffectImages(detailData.media.effect_images, Date.now().toString());
+                    if (detailData && detailData.media) {
+                        if (detailData.media.effect_images) {
+                            renderEffectImages(detailData.media.effect_images, Date.now().toString());
+                        }
+                        if (detailData.media.fbx_files) {
+                            renderFbx3dToolbar(detailData.media.fbx_files);
+                        }
                     }
                 } else {
                     alert('体检失败: ' + (data.error || '未知错误'));
                 }
             } finally {
                 btn.disabled = false;
+                if (exportBtn) exportBtn.disabled = false;
                 btn.innerText = '重新体检';
+            }
+        }
+
+        async function exportFbxFromMax() {
+            const exportBtn = document.getElementById('exportMaxFbxBtn');
+            const inspectBtn = document.getElementById('inspectFbxBtn');
+            exportBtn.disabled = true;
+            if (inspectBtn) inspectBtn.disabled = true;
+            exportBtn.innerText = 'Max导出中...';
+            try {
+                const res = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}/export-fbx-from-max`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ auto_inspect: true }),
+                });
+                const data = await res.json();
+                if (data.success) {
+                    localStorage.setItem('data_version', Date.now().toString());
+                    renderFbxMetrics(data.fbx_metrics);
+                    const detailRes = await fetch(`/api/work/${encodeURIComponent(WORK_ID)}`);
+                    const detailData = await detailRes.json();
+                    if (detailData && detailData.media) {
+                        if (detailData.media.effect_images) {
+                            renderEffectImages(detailData.media.effect_images, Date.now().toString());
+                        }
+                        if (detailData.media.fbx_files) {
+                            renderFbx3dToolbar(detailData.media.fbx_files);
+                        }
+                    }
+                } else {
+                    alert('从 Max 导出 FBX 失败: ' + (data.error || '未知错误'));
+                }
+            } catch (err) {
+                alert('从 Max 导出 FBX 请求异常: ' + (err?.message || '网络错误'));
+            } finally {
+                exportBtn.disabled = false;
+                if (inspectBtn) inspectBtn.disabled = false;
+                exportBtn.innerText = 'Max导出FBX';
             }
         }
 

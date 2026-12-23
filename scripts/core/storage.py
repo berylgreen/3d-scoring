@@ -256,6 +256,24 @@ class ScoringStorage:
                     (json.dumps(metrics, ensure_ascii=False), now, work_id),
                 )
 
+    def update_onsite_meta(self, work_id: str, patch: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """增量更新现场考察作品的 onsite_meta（例如 Max 补导出 FBX 后即时写回 final_fbx）"""
+        now = _now_iso()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT onsite_meta_json FROM works WHERE work_id = ?",
+                (work_id,),
+            ).fetchone()
+            if not row:
+                return None
+            meta = json.loads(row["onsite_meta_json"]) if row["onsite_meta_json"] else {}
+            meta.update(patch)
+            conn.execute(
+                "UPDATE works SET onsite_meta_json = ?, updated_at = ? WHERE work_id = ?",
+                (json.dumps(meta, ensure_ascii=False), now, work_id),
+            )
+            return meta
+
     def save_ai_grading(
         self,
         work_id: str,
