@@ -37,6 +37,8 @@ from core.data_loader import (
     find_effect_images,
     extract_and_save_docx_images,
     find_video_file,
+    resolve_onsite_class_exam,
+    save_onsite_exam_entry,
 )
 from tools.inspect_fbx import inspect_work_folder, format_fbx_metrics_for_prompt
 from tools.render_onsite_fbx import (
@@ -72,10 +74,92 @@ class DualTrackEvaluator:
         logger.info("正在初始化 LLM 客户端工厂...")
         self._factory = LLMFactory(config_path=str(SCRIPTS_ROOT / "config" / "settings.yaml"))
         self._thread_local = threading.local()
+        self._exam_lock = threading.Lock()
+        self._exam_cache: Dict[str, Dict[str, Any]] = {}
         self.storage = get_storage()
         self.skip_fbx = skip_fbx
         # 主线程预初始化一次，尽早暴露配置/Key 错误
         _ = self.llm
+
+    def ensure_onsite_exam_checklist(self, class_name: str, force_regen: bool = False) -> Dict[str, Any]:
+        """
+        阶段 1（每班仅执行一次）：确保本班考题参考图已提取统一《构件核查清单》并持久化至 exams.yaml。
+        - 已命中缓存且参考图指纹未变化：直接复用，不重复消耗 Token；
+        - 首次出现的新班或参考图被替换：单独上传参考图调用 LLM 提取结构化清单并落盘。
+        """
+        cls_name = (class_name or "").strip()
+        if not cls_name:
+            return resolve_onsite_class_exam("")
+
+        with self._exam_lock:
+            if not force_regen and cls_name in self._exam_cache:
+                return self._exam_cache[cls_name]
+
+            exam_cfg = resolve_onsite_class_exam(cls_name)
+            ref_img = exam_cfg.get("reference_image", "")
+            if not ref_img or not os.path.exists(ref_img):
+                logger.warning(f"  [考题参考图缺失] {cls_name} 未在现场考察目录找到匹配参考图，将不附加参考图进行评分。")
+                self._exam_cache[cls_name] = exam_cfg
+                return exam_cfg
+
+            if not force_regen and not exam_cfg.get("needs_checklist_gen"):
+                self._exam_cache[cls_name] = exam_cfg
+                return exam_cfg
+
+            logger.info(f"  [考题预分析] 正在基于 {os.path.basename(ref_img)} 为 {cls_name} 自动生成统一构件核查清单...")
+            uploaded = None
+            try:
+                uploaded = self.llm.upload_file(ref_img, display_name=os.path.basename(ref_img))
+                prompt = prompts.ONSITE_REFERENCE_ANALYSIS_PROMPT.format(
+                    class_name=cls_name,
+                    hint_title=exam_cfg.get("title") or cls_name,
+                )
+                schema = {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string"},
+                        "overall_form_and_layout": {"type": "string"},
+                        "main_structure": {"type": "string"},
+                        "key_difficult_parts": {"type": "string"},
+                        "details_and_accessories": {"type": "string"},
+                        "checklist": {"type": "string"},
+                    },
+                    "required": ["title", "checklist"],
+                }
+                res = self.llm.generate_structured(prompt=prompt, schema=schema, files=[uploaded])
+                gen_title = str(res.get("title") or exam_cfg.get("title") or f"{cls_name}现场考察").strip()
+                gen_checklist = str(res.get("checklist") or "").strip()
+                if not gen_checklist:
+                    parts = [
+                        f"整体大型与布局({res.get('overall_form_and_layout', '')})" if res.get("overall_form_and_layout") else "",
+                        f"主体结构与比例({res.get('main_structure', '')})" if res.get("main_structure") else "",
+                        f"核心难点部件({res.get('key_difficult_parts', '')})" if res.get("key_difficult_parts") else "",
+                        f"细部与附属元素({res.get('details_and_accessories', '')})" if res.get("details_and_accessories") else "",
+                    ]
+                    gen_checklist = "；".join([p for p in parts if p])
+
+                if gen_checklist:
+                    entry = {
+                        "title": gen_title,
+                        "reference_image": ref_img,
+                        "image_sha256": exam_cfg.get("image_sha256", ""),
+                        "auto_generated": True,
+                        "checklist": gen_checklist,
+                    }
+                    saved_path = save_onsite_exam_entry(cls_name, entry)
+                    logger.info(f"  [考题预分析完成] {cls_name} · {gen_title} -> 已缓存至 {saved_path}")
+                    exam_cfg = resolve_onsite_class_exam(cls_name)
+            except Exception as e:
+                logger.warning(f"  [考题预分析失败] {cls_name} 清单生成异常 ({e})，将降级为直接对照参考图评分。")
+            finally:
+                if uploaded is not None:
+                    try:
+                        self.llm.delete_file(uploaded)
+                    except Exception:
+                        pass
+
+            self._exam_cache[cls_name] = exam_cfg
+            return exam_cfg
 
     @property
     def llm(self):
@@ -271,26 +355,35 @@ class DualTrackEvaluator:
             self.storage.save_fbx_metrics(work["work_id"], metrics)
 
         slots = find_effect_images(work["folder_path"], track="onsite", onsite_meta=onsite_meta)
-        img_paths = [s["path"] for s in slots if s.get("path") and os.path.exists(s["path"])]
+        valid_slots = [s for s in slots if s.get("path") and os.path.exists(s["path"])]
 
         uploaded_files = []
-        for img_path in img_paths:
+        for slot in valid_slots:
+            img_path = slot["path"]
+            slot_label = slot.get("label") or os.path.basename(img_path)
             try:
-                up = self.llm.upload_file(img_path, display_name=os.path.basename(img_path))
+                up = self.llm.upload_file(img_path, display_name=slot_label)
                 uploaded_files.append(up)
-                logger.info(f"  [现场图上传] {os.path.basename(img_path)}")
+                logger.info(f"  [现场图上传] {slot_label} ({os.path.basename(img_path)})")
             except Exception as e:
                 logger.warning(f"  [警告] 图片上传失败 {img_path}: {e}")
 
         try:
             cls_name = work.get("class_name") or onsite_meta.get("class_name", "")
-            exam_cfg = settings.RUBRIC.get_class_exam_config(cls_name)
+            exam_cfg = self.ensure_onsite_exam_checklist(cls_name)
             onsite_metrics_text = format_onsite_metrics_for_prompt(metrics, onsite_meta)
+
+            checklist_text = exam_cfg.get("checklist", "").strip()
+            if not checklist_text:
+                if exam_cfg.get("reference_image"):
+                    checklist_text = "未提供预设文字清单，请直接以第 1 张 0_考题参考图 为唯一视觉基准，自主识别该考题的整体大型与比例、主体结构、核心造型难点部件及细部附属元素并逐项核查。"
+                else:
+                    checklist_text = "⚠️ 未找到本班考题参考图，请仅基于学生白模完整度、结构合理性与拓扑质量评分，并在评语中提醒教师补充本班参考图。"
 
             prompt = prompts.MODELING_2026_ONSITE_PROMPT.format(
                 class_name=cls_name or "未知班级",
                 exam_title=exam_cfg.get("title", "现场考察"),
-                exam_checklist=exam_cfg.get("checklist", "按考题参考图核查"),
+                exam_checklist=checklist_text,
                 student_id=work.get("student_id") or "未解析",
                 student_name=work.get("student_name") or "未解析",
                 onsite_metrics_text=onsite_metrics_text,
@@ -393,6 +486,15 @@ def run_batch(
 
     # 批量 onsite 已完成两阶段预处理，LLM 阶段无需重复出图
     evaluator = DualTrackEvaluator(skip_fbx=(skip_fbx or (onsite_preprocessed and all(w["track"] == "onsite" for w in todo))))
+
+    # 阶段 A0：对本次涉及的现场考察班级，预先完成分班参考图清单提取与缓存（每班仅 1 次）
+    onsite_classes = sorted({
+        (w.get("class_name") or (w.get("onsite_meta") or {}).get("class_name", "")).strip()
+        for w in todo
+        if w.get("track") == "onsite"
+    } - {""})
+    for cls_name in onsite_classes:
+        evaluator.ensure_onsite_exam_checklist(cls_name)
 
     def _grade_with_retry(work: Dict[str, Any], max_retries: int = 2) -> Optional[Dict[str, Any]]:
         last_err = None

@@ -344,13 +344,15 @@ def _assign_clay_materials(mesh_objs):
     clay_mat.roughness = 0.65
 
     wire_mat = bpy.data.materials.new("OnsiteWireMat")
-    wire_mat.diffuse_color = (0.05, 0.07, 0.10, 1.0)
-    wire_mat.roughness = 0.9
+    wire_mat.diffuse_color = (0.02, 0.03, 0.05, 1.0)
+    wire_mat.roughness = 1.0
 
     for obj in mesh_objs:
         obj.data.materials.clear()
         obj.data.materials.append(clay_mat)
         obj.data.materials.append(wire_mat)
+        for poly in obj.data.polygons:
+            poly.material_index = 0
 
 
 def _create_camera(center: Vector, radius: float):
@@ -452,17 +454,64 @@ def main():
             _render_to(out_path)
             result["renders"][fname] = out_path
 
-        # 渲染第 4 张：主视角白模 + 线框叠加（Wireframe Modifier）
-        wire_thickness = max(0.001, radius * 0.0032)
+        # 渲染对角双视角线框叠加拼图（-45° 与 135°，完整覆盖四个立面与顶面，消除单视角盲区）
+        # 注意：3ds Max 导出的 FBX 常带 0.0254/0.01 世界缩放，必须按各物体世界缩放反算局部线宽
+        world_wire_thickness = max(1e-4, radius * 0.0042)
         for obj in (visible_meshes or mesh_objs):
+            sx, sy, sz = (abs(s) for s in obj.matrix_world.to_scale())
+            avg_scale = max((sx + sy + sz) / 3.0, 1e-5)
             mod = obj.modifiers.new(name="OnsiteWireframe", type="WIREFRAME")
-            mod.thickness = wire_thickness
+            mod.thickness = world_wire_thickness / avg_scale
             mod.use_replace = False
             mod.use_even_offset = False
+            mod.use_relative_offset = False
+            mod.offset = 0.8
             mod.material_offset = 1
         wire_out = os.path.join(renders_dir, "4_终稿主视角线框.png")
+        wire_a = os.path.join(renders_dir, "_tmp_wire_a.png")
+        wire_b = os.path.join(renders_dir, "_tmp_wire_b.png")
         _aim_camera(cam, center, radius, -45.0, 30.0)
-        _render_to(wire_out)
+        _render_to(wire_a)
+        _aim_camera(cam, center, radius, 135.0, 30.0)
+        _render_to(wire_b)
+
+        try:
+            import numpy as np
+            img_a = bpy.data.images.load(wire_a, check_existing=False)
+            img_b = bpy.data.images.load(wire_b, check_existing=False)
+            w_a, h_a = img_a.size[0], img_a.size[1]
+            w_b, h_b = img_b.size[0], img_b.size[1]
+            if w_a > 0 and h_a > 0 and (w_a, h_a) == (w_b, h_b):
+                buf_a = np.empty(w_a * h_a * 4, dtype=np.float32)
+                buf_b = np.empty(w_b * h_b * 4, dtype=np.float32)
+                img_a.pixels.foreach_get(buf_a)
+                img_b.pixels.foreach_get(buf_b)
+                arr_a = buf_a.reshape((h_a, w_a, 4))
+                arr_b = buf_b.reshape((h_b, w_b, 4))
+                div_w = 4
+                divider = np.full((h_a, div_w, 4), (0.18, 0.18, 0.18, 1.0), dtype=np.float32)
+                merged = np.concatenate([arr_a, divider, arr_b], axis=1)
+                out_w = w_a + div_w + w_b
+                comp = bpy.data.images.new("OnsiteWireComposite", width=out_w, height=h_a, alpha=False)
+                comp.pixels.foreach_set(merged.ravel())
+                comp.filepath_raw = wire_out
+                comp.file_format = "PNG"
+                comp.save()
+                bpy.data.images.remove(comp)
+            else:
+                os.replace(wire_a, wire_out)
+            bpy.data.images.remove(img_a)
+            bpy.data.images.remove(img_b)
+        except Exception:
+            if os.path.exists(wire_a):
+                os.replace(wire_a, wire_out)
+        finally:
+            for tmp_p in (wire_a, wire_b):
+                if os.path.exists(tmp_p):
+                    try:
+                        os.remove(tmp_p)
+                    except OSError:
+                        pass
         result["renders"]["4_终稿主视角线框.png"] = wire_out
 
         # 2. 若有初稿 FBX，渲染初稿对比图并计算演进指标

@@ -5,12 +5,14 @@
 """
 
 import base64
+import hashlib
 import os
 import re
 import zipfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from docx import Document
+import yaml
 
 from core.config import settings
 from core.logger import logger
@@ -237,6 +239,189 @@ def resolve_onsite_reference_image(ref_img: str) -> str:
     return os.path.normpath(str(settings.ONSITE_WORKS_DIR / p))
 
 
+def get_onsite_exams_yaml_path() -> Path:
+    """返回数据侧分班考题缓存文件路径：<data_dir>/现场考察/exams.yaml"""
+    return settings.ONSITE_WORKS_DIR / "exams.yaml"
+
+
+def _compute_file_sha256(file_path: str) -> str:
+    """计算文件 SHA256，用于检测分班参考图是否发生替换"""
+    if not file_path or not os.path.exists(file_path):
+        return ""
+    h = hashlib.sha256()
+    try:
+        with open(file_path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except Exception:
+        return ""
+
+
+def load_onsite_exams_yaml() -> Dict[str, Dict[str, Any]]:
+    """读取 <data_dir>/现场考察/exams.yaml（不存在或格式异常时返回空字典）"""
+    yaml_path = get_onsite_exams_yaml_path()
+    if not yaml_path.exists():
+        return {}
+    try:
+        with open(yaml_path, "r", encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+        if not isinstance(raw, dict):
+            return {}
+        # 兼容顶层直接写 {"1班": {...}} 或包裹在 {"class_exams": {...}} 中
+        data = raw.get("class_exams") if isinstance(raw.get("class_exams"), dict) else raw
+        return {str(k): dict(v) for k, v in data.items() if isinstance(v, dict)}
+    except Exception as e:
+        logger.warning(f"读取现场考察考题配置失败 ({yaml_path}): {e}")
+        return {}
+
+
+def save_onsite_exam_entry(class_name: str, entry: Dict[str, Any]) -> Path:
+    """将单班考题配置（含大模型预提取清单）原子写回 <data_dir>/现场考察/exams.yaml"""
+    yaml_path = get_onsite_exams_yaml_path()
+    yaml_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = load_onsite_exams_yaml()
+
+    # 若参考图位于现场考察目录下，存为相对路径以保持数据目录可迁移
+    ref_raw = str(entry.get("reference_image") or "")
+    ref_to_save = ref_raw
+    if ref_raw:
+        try:
+            rel = os.path.relpath(ref_raw, str(settings.ONSITE_WORKS_DIR))
+            if not rel.startswith("..") and not os.path.isabs(rel):
+                ref_to_save = rel.replace("\\", "/")
+        except ValueError:
+            pass
+
+    saved_entry = dict(entry)
+    saved_entry["reference_image"] = ref_to_save
+    existing[class_name] = saved_entry
+
+    header = (
+        "# 现场考察分班考题与核查清单（系统可基于各班参考图自动生成并缓存）\n"
+        "# 教师可直接微调 title / checklist；若手动修改后不希望换图前被覆盖，请保持 auto_generated: false\n"
+    )
+    body = yaml.safe_dump(
+        {"class_exams": existing},
+        allow_unicode=True,
+        sort_keys=False,
+        width=120,
+    )
+    tmp_path = yaml_path.with_name(yaml_path.name + ".tmp")
+    tmp_path.write_text(header + body, encoding="utf-8")
+    tmp_path.replace(yaml_path)
+    return yaml_path
+
+
+def _extract_title_from_ref_filename(filename: str, class_name: str) -> str:
+    """从参考图文件名剥离班级前缀提取考题标题，如 '1班_B2_风车磨坊.jpg' -> 'B2_风车磨坊'"""
+    stem = Path(filename).stem.strip()
+    if class_name:
+        cleaned = re.sub(rf'(?<!\d){re.escape(class_name)}', '', stem, count=1).strip(" _-—·()（）[]【】")
+        if cleaned and cleaned not in ("参考图", "考题参考图", "原图", "ref", "reference"):
+            return cleaned
+    return f"{class_name}现场考察" if class_name else stem
+
+
+def _discover_class_reference_image(class_name: str) -> Tuple[str, str]:
+    """
+    在 <data_dir>/现场考察/ 根目录按班级名自动发现参考图：
+    - 优先匹配以 '<class_name>' 开头（且后续非数字，防 1班 误匹配 11班）的图片
+    - 其次匹配文件名中包含独立 '<class_name>' 的图片
+    返回: (绝对路径, 自动推导的考题标题)
+    """
+    root_dir = settings.ONSITE_WORKS_DIR
+    if not class_name or not root_dir.exists() or not root_dir.is_dir():
+        return "", ""
+
+    ext_set = {e.lower() for e in IMAGE_EXTENSIONS}
+    root_images = sorted(
+        [p for p in root_dir.iterdir() if p.is_file() and p.suffix.lower() in ext_set and not p.name.startswith("~$")],
+        key=lambda p: p.name.lower(),
+    )
+    if not root_images:
+        return "", ""
+
+    prefix_pat = re.compile(rf'^{re.escape(class_name)}(?!\d)')
+    token_pat = re.compile(rf'(?<!\d){re.escape(class_name)}(?!\d)')
+
+    for pat in (prefix_pat, token_pat):
+        for img in root_images:
+            if pat.search(img.stem):
+                return os.path.normpath(str(img)), _extract_title_from_ref_filename(img.name, class_name)
+    return "", ""
+
+
+def resolve_onsite_class_exam(class_name: str) -> Dict[str, Any]:
+    """
+    统一解析指定班级的现场考察考题配置（支持每班独立参考图与自动清单缓存）：
+    优先级:
+      1. 数据目录 <data_dir>/现场考察/exams.yaml
+      2. 自动扫描 <data_dir>/现场考察/ 根目录按班级名命名的参考图（如 1班_xxx.jpg）
+      3. Rubric YAML 中的 onsite.class_exams 静态兜底
+    绝不跨班错配到其他班级的参考图。
+    """
+    cls_name = (class_name or "").strip()
+    exams_yaml = load_onsite_exams_yaml()
+    yaml_entry = exams_yaml.get(cls_name) or {}
+    rubric_entry = settings.RUBRIC.get_class_exam_config(cls_name) if cls_name else {}
+
+    # 1. 确定当前有效参考图路径
+    ref_img = ""
+    auto_title = ""
+    source = "none"
+
+    yaml_ref = resolve_onsite_reference_image(str(yaml_entry.get("reference_image") or ""))
+    if yaml_ref and os.path.exists(yaml_ref):
+        ref_img = yaml_ref
+        source = "exams_yaml"
+
+    if not ref_img:
+        disc_ref, disc_title = _discover_class_reference_image(cls_name)
+        if disc_ref and os.path.exists(disc_ref):
+            ref_img = disc_ref
+            auto_title = disc_title
+            source = "auto_discovered"
+
+    if not ref_img:
+        rubric_ref = resolve_onsite_reference_image(str(rubric_entry.get("reference_image") or ""))
+        if rubric_ref and os.path.exists(rubric_ref):
+            ref_img = rubric_ref
+            source = "rubric_fallback"
+
+    # 2. 校验参考图指纹是否变化（若换了新图，则原自动生成的清单需要刷新）
+    current_sha = _compute_file_sha256(ref_img) if ref_img else ""
+    cached_sha = str(yaml_entry.get("image_sha256") or "")
+    image_changed = bool(ref_img and cached_sha and current_sha and cached_sha != current_sha)
+
+    # 3. 确定 title 与 checklist
+    checklist = ""
+    if not image_changed and yaml_entry.get("checklist"):
+        checklist = str(yaml_entry.get("checklist") or "").strip()
+    elif not image_changed and rubric_entry.get("checklist"):
+        checklist = str(rubric_entry.get("checklist") or "").strip()
+
+    title = (
+        (str(yaml_entry.get("title") or "").strip() if not image_changed else "")
+        or auto_title
+        or (_extract_title_from_ref_filename(os.path.basename(ref_img), cls_name) if ref_img else "")
+        or str(rubric_entry.get("title") or "").strip()
+        or (f"{cls_name}现场考察" if cls_name else "现场考察")
+    )
+
+    needs_checklist_gen = bool(ref_img and (not checklist or image_changed))
+
+    return {
+        "class_name": cls_name,
+        "title": title,
+        "reference_image": ref_img,
+        "checklist": checklist,
+        "image_sha256": current_sha,
+        "needs_checklist_gen": needs_checklist_gen,
+        "source": source,
+    }
+
+
 def collect_onsite_works_from_disk() -> List[Dict]:
     """
     扫描 data_dir/现场考察/ 下的分班目录（优先 1班_output / 2班_output，其次 1班 / 2班），
@@ -251,7 +436,7 @@ def collect_onsite_works_from_disk() -> List[Dict]:
     for entry in sorted(root_dir.iterdir(), key=lambda p: p.name):
         if not entry.is_dir() or entry.name in IGNORE_DIRS:
             continue
-        m_cls = re.search(r'([1-9]班)', entry.name)
+        m_cls = re.search(r'(\d{1,2}班)', entry.name)
         if not m_cls:
             continue
         cls_name = m_cls.group(1)
@@ -264,9 +449,9 @@ def collect_onsite_works_from_disk() -> List[Dict]:
 
     results: List[Dict] = []
     for cls_name, dir_list in sorted(class_dirs.items()):
-        exam_cfg = settings.RUBRIC.get_class_exam_config(cls_name)
+        exam_cfg = resolve_onsite_class_exam(cls_name)
         exam_title = exam_cfg.get("title", f"{cls_name}现场考察")
-        ref_img = resolve_onsite_reference_image(exam_cfg.get("reference_image", ""))
+        ref_img = exam_cfg.get("reference_image", "")
 
         # 按学号合并归组同班全部目录下的 zip（自动结合目录名推断初稿/终稿阶段）
         grouped: Dict[str, Dict] = {}
@@ -509,8 +694,7 @@ def find_source_3d_files(
         final_file = _pick_primary_project_file(root / "final", om.get("final_zip", ""))
         if final_file:
             result.append(_format_source_file_entry(final_file, stage="final", stage_label="终版"))
-
-        if om.get("has_draft", True):
+        elif om.get("has_draft", True):
             draft_file = _pick_primary_project_file(root / "draft", om.get("draft_zip", ""))
             if draft_file:
                 result.append(_format_source_file_entry(draft_file, stage="draft", stage_label="初版"))
@@ -645,10 +829,8 @@ def find_effect_images(folder_path: str, track: str = "individual", onsite_meta:
     if track == "onsite":
         renders_dir = Path(onsite_meta.get("renders_dir", "")) if onsite_meta else Path(folder_path) / "renders"
         cls_name = (onsite_meta or {}).get("class_name", "")
-        cfg_ref = (
-            resolve_onsite_reference_image(settings.RUBRIC.get_class_exam_config(cls_name).get("reference_image", ""))
-            if cls_name else ""
-        )
+        resolved = resolve_onsite_class_exam(cls_name) if cls_name else {}
+        cfg_ref = resolved.get("reference_image", "")
         meta_ref = resolve_onsite_reference_image((onsite_meta or {}).get("reference_image", ""))
         ref_img = cfg_ref if (cfg_ref and os.path.exists(cfg_ref)) else meta_ref
         expected_files = [
@@ -656,9 +838,8 @@ def find_effect_images(folder_path: str, track: str = "individual", onsite_meta:
             str(renders_dir / "1_终稿主视角白模.png") if (renders_dir / "1_终稿主视角白模.png").exists() else "",
             str(renders_dir / "2_终稿背面视角白模.png") if (renders_dir / "2_终稿背面视角白模.png").exists() else "",
             str(renders_dir / "3_终稿侧视角白模.png") if (renders_dir / "3_终稿侧视角白模.png").exists() else "",
-            str(renders_dir / "4_终稿主视角线框.png") if (renders_dir / "4_终稿主视角线框.png").exists() else "",
-            str(renders_dir / "5_初稿对比白模.png") if (renders_dir / "5_初稿对比白模.png").exists() else "",
             str(renders_dir / "6_终稿另一侧视角白模.png") if (renders_dir / "6_终稿另一侧视角白模.png").exists() else "",
+            str(renders_dir / "4_终稿主视角线框.png") if (renders_dir / "4_终稿主视角线框.png").exists() else "",
         ]
         return [
             {

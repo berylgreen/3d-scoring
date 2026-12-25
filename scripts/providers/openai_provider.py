@@ -130,8 +130,17 @@ class OpenAIProvider(BaseLLM):
             import base64
             import mimetypes
             import os
+            img_idx = 0
             for file_item in files:
-                file_path = file_item if isinstance(file_item, str) else getattr(file_item, 'uri', None)
+                if isinstance(file_item, dict):
+                    file_path = file_item.get("path")
+                    label = file_item.get("display_name") or (os.path.basename(file_path) if file_path else "")
+                elif isinstance(file_item, str):
+                    file_path = file_item
+                    label = os.path.basename(file_path)
+                else:
+                    file_path = getattr(file_item, 'uri', None)
+                    label = getattr(file_item, 'display_name', None) or (os.path.basename(file_path) if file_path else "")
                 if not file_path or not os.path.exists(file_path):
                     continue
                 mime_type, _ = mimetypes.guess_type(file_path)
@@ -148,6 +157,11 @@ class OpenAIProvider(BaseLLM):
                     try:
                         with open(file_path, "rb") as image_file:
                             encoded_string = base64.b64encode(image_file.read()).decode('utf-8')
+                        img_idx += 1
+                        user_content.append({
+                            "type": "text",
+                            "text": f"[图片 {img_idx}: {label}]"
+                        })
                         user_content.append({
                             "type": "image_url",
                             "image_url": {
@@ -208,8 +222,9 @@ class OpenAIProvider(BaseLLM):
                     raise RuntimeError(f"OpenAI API 结构化调用失败: {e}") from e
 
     def upload_file(self, file_path: str, display_name: str = None):
-        """上传文件（OpenAI Chat 不原生支持文件对象上传，此处直接返回路径供生成时进行 Base64 编码）"""
-        return file_path
+        """上传文件（OpenAI Chat 不原生支持文件对象上传，返回路径与标注名供生成时图文交错编码）"""
+        import os
+        return {"path": file_path, "display_name": display_name or os.path.basename(file_path)}
 
     def delete_file(self, file_name: str):
         """删除文件（占位符）"""

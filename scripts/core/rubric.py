@@ -115,14 +115,16 @@ class RubricConfig:
         return cleaned
 
     def get_class_exam_config(self, class_name: str) -> Dict[str, Any]:
-        """按班级名获取现场考察考题配置（参考图路径与构件清单）"""
-        exams = self.get_track("onsite").get("class_exams", {})
+        """按班级名获取现场考察考题静态兜底配置（未命中时返回空字典，避免跨班错配）"""
+        if not class_name:
+            return {}
+        exams = self.get_track("onsite").get("class_exams") or {}
         if class_name in exams:
-            return exams[class_name]
+            return dict(exams[class_name] or {})
         for k, v in exams.items():
-            if k in (class_name or ""):
-                return v
-        return next(iter(exams.values()), {})
+            if k and k in class_name:
+                return dict(v or {})
+        return {}
 
     def compute_final_multi_score(
         self,

@@ -563,12 +563,12 @@ def api_work_detail(work_id):
         if om.get("final_fbx") and os.path.exists(om["final_fbx"]):
             fbx_entries.append({
                 "stage": "final",
-                "label": "终稿 FBX",
+                "label": "终稿 FBX" if om.get("has_final", True) else "初稿兜底 FBX",
                 "name": os.path.basename(om["final_fbx"]),
                 "size_mb": round(os.path.getsize(om["final_fbx"]) / (1024 * 1024), 2),
                 "url": f"/api/fbx/{work_id}?stage=final",
             })
-        if om.get("draft_fbx") and os.path.exists(om["draft_fbx"]):
+        elif om.get("draft_fbx") and os.path.exists(om["draft_fbx"]):
             fbx_entries.append({
                 "stage": "draft",
                 "label": "初稿 FBX",

@@ -295,9 +295,7 @@
             const triClass = metrics.tri_ratio > 85 ? 'fbx-warn' : '';
             const nmClass = metrics.non_manifold_edges > 0 ? 'fbx-warn' : 'fbx-ok';
             const uvClass = metrics.has_uv ? 'fbx-ok' : 'fbx-warn';
-            const growthHtml = metrics.draft_status === 'ok'
-                ? `<div style="margin-top:4px;color:var(--accent);font-size:0.8rem;">初稿→终稿演进: ${(metrics.draft_poly_count || 0).toLocaleString()} 面 → ${(metrics.poly_count || 0).toLocaleString()} 面 (${metrics.poly_growth >= 0 ? '+' : ''}${metrics.poly_growth})</div>`
-                : (TRACK === 'onsite' ? `<div style="margin-top:4px;color:var(--warning-strong);font-size:0.8rem;">初稿状态: ${esc(metrics.draft_status || '未提交')}</div>` : '');
+            const growthHtml = '';
             const cleanCheckbox = document.getElementById('enableCleanCheckbox');
             if (cleanCheckbox && typeof metrics.cleanup_enabled === 'boolean') {
                 cleanCheckbox.checked = metrics.cleanup_enabled;

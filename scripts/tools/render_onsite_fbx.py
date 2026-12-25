@@ -54,23 +54,26 @@ def _run_blender_onsite(
         renders_dir,
         "1" if enable_clean else "0",
     ]
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-        )
-        for line in proc.stdout.splitlines():
-            if MARKER in line:
-                return json.loads(line.split(MARKER, 1)[1].strip())
-        return {"status": "error", "error": f"Blender 未输出渲染结果 (exit={proc.returncode})"}
-    except subprocess.TimeoutExpired:
-        return {"status": "timeout", "error": f"现场考察渲染超时 ({timeout_sec}s)"}
-    except Exception as e:
-        return {"status": "error", "error": str(e)}
+    last_err = {"status": "error", "error": "Blender 执行失败"}
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec,
+            )
+            for line in proc.stdout.splitlines():
+                if MARKER in line:
+                    return json.loads(line.split(MARKER, 1)[1].strip())
+            last_err = {"status": "error", "error": f"Blender 未输出渲染结果 (exit={proc.returncode})"}
+        except subprocess.TimeoutExpired:
+            return {"status": "timeout", "error": f"现场考察渲染超时 ({timeout_sec}s)"}
+        except Exception as e:
+            last_err = {"status": "error", "error": str(e)}
+    return last_err
 
 
 def render_and_inspect_onsite(
@@ -87,7 +90,8 @@ def render_and_inspect_onsite(
       批量模式下由 batch_render_onsite 统一将候选 .max 打包进单次 3ds Max 会话处理，避免反复冷启动。
     """
     final_fbx = onsite_meta.get("final_fbx", "")
-    draft_fbx = onsite_meta.get("draft_fbx", "")
+    # 有终稿时不再额外渲染/解析初稿（缺终稿时 collect_onsite_works_from_disk 已自动以初稿兜底作为 final_fbx）
+    draft_fbx = ""
     renders_dir = onsite_meta.get("renders_dir", "")
 
     final_dir = os.path.dirname(final_fbx) if final_fbx else (
@@ -154,19 +158,24 @@ def render_and_inspect_onsite(
 
 
 def format_onsite_metrics_for_prompt(metrics: Optional[Dict[str, Any]], onsite_meta: Optional[Dict[str, Any]]) -> str:
-    """将现场考察的初终稿提交规范 + 拓扑演进数据格式化给 LLM"""
+    """将现场考察的提交规范 + 终稿拓扑数据格式化给 LLM（有终稿时不再检查初稿）"""
     meta = onsite_meta or {}
-    lines = ["【现场考察提交规范与初终稿演进核查（系统客观记录）】:"]
-    lines.append(
-        f"- 两次提交核查: 初稿zip={'✅已交' if meta.get('has_draft') else '❌缺失'} "
-        f"(初稿FBX={'✅' if meta.get('draft_fbx') else '❌'}, 初稿MAX={'✅' if meta.get('has_draft_max') else '❌'}) | "
-        f"终稿zip={'✅已交' if meta.get('has_final') else '❌缺失'} "
-        f"(终稿FBX={'✅' if meta.get('final_fbx') else '❌'}, 终稿MAX={'✅' if meta.get('has_final_max') else '❌'})"
-    )
+    has_final = bool(meta.get("has_final", True))
+    lines = ["【现场考察提交规范与拓扑体检核查（系统客观记录）】:"]
+    if has_final:
+        lines.append(
+            f"- 终稿提交核查: 终稿zip=✅已交 "
+            f"(终稿FBX={'✅' if meta.get('final_fbx') else '❌'}, 终稿工程源文件={'✅' if meta.get('has_final_max') else '❌'})"
+        )
+    else:
+        lines.append(
+            f"- 提交核查: ⚠️ 缺失终稿，当前视图基于初稿兜底渲染 "
+            f"(FBX={'✅' if meta.get('final_fbx') else '❌'}, 工程源文件={'✅' if meta.get('has_final_max') else '❌'})"
+        )
 
     if not metrics or metrics.get("status") != "ok":
         err = (metrics or {}).get("error", "未执行几何体检")
-        lines.append(f"- 终稿 FBX 体检: ⚠️ {err}")
+        lines.append(f"- FBX 体检: ⚠️ {err}")
         return "\n".join(lines)
 
     nm_warn = "（⚠️ 存在非流形边）" if metrics.get("non_manifold_edges", 0) > 0 else "（无非流形边）"
@@ -196,14 +205,6 @@ def format_onsite_metrics_for_prompt(metrics: Optional[Dict[str, Any]], onsite_m
             f"- 拓扑预处理说明: 检测到原 .max 使用了 TurboSmooth（{metrics.get('turbosmooth_count', 0)} 处）导致原 FBX 被三角化（原三角面 {metrics.get('original_tri_ratio', 0)}%），"
             f"系统已无损替换为 OpenSubdiv 重新导出，上方为还原后的真实四边面拓扑数据。"
         )
-
-    if metrics.get("draft_status") == "ok":
-        lines.append(
-            f"- 初稿→终稿演进: 初稿 {metrics.get('draft_poly_count', 0):,} 面 ({metrics.get('draft_mesh_count', 0)} 对象) "
-            f"→ 终稿 {metrics.get('poly_count', 0):,} 面 (净增 {metrics.get('poly_growth', 0):+,} 面)"
-        )
-    else:
-        lines.append(f"- 初稿→终稿演进: 初稿 FBX 状态={metrics.get('draft_status', 'missing')}")
 
     return "\n".join(lines)
 
@@ -331,7 +332,7 @@ def batch_render_onsite(
                         fut = pool.submit(
                             _run_blender_onsite,
                             r["out_fbx"],
-                            om.get("draft_fbx", ""),
+                            "",
                             om.get("renders_dir", ""),
                             120,
                         )
