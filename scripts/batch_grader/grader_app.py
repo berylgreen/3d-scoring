@@ -251,7 +251,7 @@ class DualTrackEvaluator:
                 uploaded_files.append(up_img)
                 logger.info(f"  [图片上传] {display_name}")
             except Exception as e:
-                logger.warning(f"  [警告] 图片 {img_path} 上传失败: {e}")
+                raise RuntimeError(f"图片上传失败，中止评分以防残缺出分 ({img_path}): {e}") from e
 
         try:
             scores_schema = settings.RUBRIC.build_json_schema_for_scores(track)
@@ -313,8 +313,8 @@ class DualTrackEvaluator:
 
             result = self.llm.generate_structured(prompt=prompt, schema=schema, files=uploaded_files)
 
-            # 强类型校验与边界裁剪
-            cleaned_scores = settings.RUBRIC.validate_and_clamp_scores(track, result.get("scores"))
+            # 强类型校验与边界裁剪（strict=True：缺维度或非法值抛错触发重试，禁止静默归零）
+            cleaned_scores = settings.RUBRIC.validate_and_clamp_scores(track, result.get("scores"), strict=True)
             uses_ai = bool(result.get("uses_ai", False))
             ai_declaration = str(result.get("ai_declaration", "") or "")
             comments = str(result.get("comments", "") or "")
@@ -354,8 +354,27 @@ class DualTrackEvaluator:
             metrics = render_and_inspect_onsite(onsite_meta)
             self.storage.save_fbx_metrics(work["work_id"], metrics)
 
+        cls_name = work.get("class_name") or onsite_meta.get("class_name", "")
+        exam_cfg = self.ensure_onsite_exam_checklist(cls_name)
+
+        # Fail-Closed 1: 缺失本班考题参考图时拒绝出分，避免无参照盲评
+        ref_img = exam_cfg.get("reference_image", "")
+        if not ref_img or not os.path.exists(ref_img):
+            raise RuntimeError(f"缺失 {cls_name or '当前班级'} 考题参考图，中止自动评分（Fail-Closed），请先在现场考察根目录补充参考图。")
+
+        # Fail-Closed 2: Blender 体检/渲染系统异常时拒绝出分（学生确实未交 FBX 即 status=='missing' 允许继续走 0 分流程）
+        m_status = (metrics or {}).get("status")
+        if m_status not in ("ok", "missing"):
+            raise RuntimeError(f"现场考察渲染/体检状态异常 (status={m_status}, err={(metrics or {}).get('error')})，中止自动评分（Fail-Closed）。")
+
         slots = find_effect_images(work["folder_path"], track="onsite", onsite_meta=onsite_meta)
         valid_slots = [s for s in slots if s.get("path") and os.path.exists(s["path"])]
+
+        # Fail-Closed 3: 有有效 FBX 时必须具备全部渲染视角（0 号参考图 + 4 视角白模 + 双视角线框）
+        if m_status == "ok":
+            missing_slots = [s["label"] for s in slots if not (s.get("path") and os.path.exists(s["path"]))]
+            if missing_slots:
+                raise RuntimeError(f"现场考察必传视图缺失 {missing_slots}，中止自动评分（Fail-Closed），请先重新出图。")
 
         uploaded_files = []
         for slot in valid_slots:
@@ -366,19 +385,14 @@ class DualTrackEvaluator:
                 uploaded_files.append(up)
                 logger.info(f"  [现场图上传] {slot_label} ({os.path.basename(img_path)})")
             except Exception as e:
-                logger.warning(f"  [警告] 图片上传失败 {img_path}: {e}")
+                raise RuntimeError(f"现场考察图片上传失败 ({slot_label}: {img_path})，中止自动评分（Fail-Closed）: {e}") from e
 
         try:
-            cls_name = work.get("class_name") or onsite_meta.get("class_name", "")
-            exam_cfg = self.ensure_onsite_exam_checklist(cls_name)
             onsite_metrics_text = format_onsite_metrics_for_prompt(metrics, onsite_meta)
 
             checklist_text = exam_cfg.get("checklist", "").strip()
             if not checklist_text:
-                if exam_cfg.get("reference_image"):
-                    checklist_text = "未提供预设文字清单，请直接以第 1 张 0_考题参考图 为唯一视觉基准，自主识别该考题的整体大型与比例、主体结构、核心造型难点部件及细部附属元素并逐项核查。"
-                else:
-                    checklist_text = "⚠️ 未找到本班考题参考图，请仅基于学生白模完整度、结构合理性与拓扑质量评分，并在评语中提醒教师补充本班参考图。"
+                checklist_text = "未提供预设文字清单，请直接以第 1 张 0_考题参考图 为唯一视觉基准，自主识别该考题的整体大型与比例、主体结构、核心造型难点部件及细部附属元素并逐项核查。"
 
             prompt = prompts.MODELING_2026_ONSITE_PROMPT.format(
                 class_name=cls_name or "未知班级",
@@ -399,7 +413,7 @@ class DualTrackEvaluator:
             }
 
             result = self.llm.generate_structured(prompt=prompt, schema=schema, files=uploaded_files)
-            cleaned_scores = settings.RUBRIC.validate_and_clamp_scores("onsite", result.get("scores"))
+            cleaned_scores = settings.RUBRIC.validate_and_clamp_scores("onsite", result.get("scores"), strict=True)
             comments = str(result.get("comments", "") or "")
             workload_comment = str(result.get("workload_comment", "") or "")
 

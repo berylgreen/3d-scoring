@@ -159,7 +159,8 @@ class GeminiProvider(BaseLLM):
 
                     config = types.GenerateContentConfig(
                         response_mime_type="application/json",
-                        response_schema=schema
+                        response_schema=schema,
+                        temperature=0.0,
                     )
                     if system_instruction:
                         config.system_instruction = system_instruction

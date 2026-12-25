@@ -180,13 +180,16 @@ class OpenAIProvider(BaseLLM):
         max_retries = 2
         base_delay = 5
         use_json_object = True
+        use_temperature = True
         
-        for attempt in range(max_retries + 1):
+        for attempt in range(max_retries + 2):
             try:
                 kwargs = {
                     "model": self.model_name,
                     "messages": messages,
                 }
+                if use_temperature:
+                    kwargs["temperature"] = 0
                 if use_json_object:
                     kwargs["response_format"] = {"type": "json_object"}
                     
@@ -201,6 +204,10 @@ class OpenAIProvider(BaseLLM):
                 return json.loads(content)
             except Exception as e:
                 error_msg = str(e).lower()
+                if use_temperature and "temperature" in error_msg and ("400" in error_msg or "unsupported" in error_msg or "not support" in error_msg or "invalid" in error_msg):
+                    logger.warning("  [警告] 当前模型不支持 temperature=0 参数，自动移除该参数后重试...")
+                    use_temperature = False
+                    continue
                 if ("429" in error_msg or "rate limit" in error_msg):
                     if attempt < max_retries:
                         delay = base_delay * (2 ** attempt)

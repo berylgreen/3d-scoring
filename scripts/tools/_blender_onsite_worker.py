@@ -262,6 +262,7 @@ def _collect_mesh_metrics(mesh_objs):
     tri_count = 0
     ngon_count = 0
     non_manifold_edges = 0
+    boundary_edges = 0
     loose_verts = 0
     uv_missing_meshes = 0
     materials = set()
@@ -300,7 +301,12 @@ def _collect_mesh_metrics(mesh_objs):
                 elif vl > 4:
                     ngon_count += 1
             for edge in bm.edges:
-                if not edge.is_manifold:
+                lf = len(edge.link_faces)
+                if lf == 1:
+                    # 开放单面/未封口切面的普通边界边，不计入非流形拓扑错误
+                    boundary_edges += 1
+                elif not edge.is_manifold:
+                    # 仅 3+ 面共边、孤立线边或法线矛盾等真正非流形边计入错误
                     non_manifold_edges += 1
             for vert in bm.verts:
                 if len(vert.link_edges) == 0:
@@ -329,6 +335,7 @@ def _collect_mesh_metrics(mesh_objs):
         "tri_ratio": round(tri_count / denom * 100, 1),
         "ngon_ratio": round(ngon_count / denom * 100, 1),
         "non_manifold_edges": non_manifold_edges,
+        "boundary_edges": boundary_edges,
         "loose_verts": loose_verts,
         "has_uv": uv_missing_meshes == 0,
         "uv_missing_meshes": uv_missing_meshes,
@@ -417,20 +424,24 @@ def main():
             return
 
         final_metrics, center, radius = _collect_mesh_metrics(mesh_objs)
+        raw_mesh_count = final_metrics["mesh_count"]
+        raw_poly_count = final_metrics["poly_count"]
         hidden_outliers = []
         hidden_ref_planes = []
         visible_meshes = mesh_objs
         if enable_clean:
-            # 1) 先过滤坐标爆炸与孤立远距离物体，重新计算有效包围盒
+            # 1) 先过滤坐标爆炸与孤立远距离物体，重新计算有效包围盒与指标
             hidden_outliers = _detect_and_hide_outliers(mesh_objs)
             visible_meshes = [o for o in mesh_objs if not o.hide_render]
             if hidden_outliers and visible_meshes:
-                _, center, radius = _collect_mesh_metrics(visible_meshes)
-            # 2) 再基于干净包围盒尺度检测并隐藏垂直参考图底板
+                final_metrics, center, radius = _collect_mesh_metrics(visible_meshes)
+            # 2) 再基于干净包围盒尺度检测并隐藏垂直参考图底板，同步刷新几何指标，确保与渲染画面一致
             hidden_ref_planes = _detect_and_hide_ref_planes(visible_meshes or mesh_objs, scene_radius=radius)
             visible_meshes = [o for o in mesh_objs if not o.hide_render]
             if hidden_ref_planes and visible_meshes:
-                _, center, radius = _collect_mesh_metrics(visible_meshes)
+                final_metrics, center, radius = _collect_mesh_metrics(visible_meshes)
+        final_metrics["raw_mesh_count"] = raw_mesh_count
+        final_metrics["raw_poly_count"] = raw_poly_count
         final_metrics["cleanup_enabled"] = enable_clean
         final_metrics["hidden_outliers"] = hidden_outliers
         final_metrics["hidden_ref_planes"] = hidden_ref_planes

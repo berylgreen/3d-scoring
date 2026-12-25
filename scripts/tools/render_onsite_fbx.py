@@ -178,14 +178,15 @@ def format_onsite_metrics_for_prompt(metrics: Optional[Dict[str, Any]], onsite_m
         lines.append(f"- FBX 体检: ⚠️ {err}")
         return "\n".join(lines)
 
-    nm_warn = "（⚠️ 存在非流形边）" if metrics.get("non_manifold_edges", 0) > 0 else "（无非流形边）"
+    nm_warn = "（⚠️ 存在真实非流形边）" if metrics.get("non_manifold_edges", 0) > 0 else "（无非流形边）"
+    boundary_note = f" | 开放边界边 {metrics.get('boundary_edges', 0)} 条（普通未封口边，不作扣分依据）" if "boundary_edges" in metrics else ""
     lines.append(
         f"- 终稿几何体量: 网格对象 {metrics.get('mesh_count', 0)} 个 | 顶点 {metrics.get('vertex_count', 0):,} | "
         f"总面数 {metrics.get('poly_count', 0):,}"
     )
     lines.append(
         f"- 终稿拓扑构成: 四边面 {metrics.get('quad_ratio', 0)}% | 三角面 {metrics.get('tri_ratio', 0)}%（仅作统计参考，不作扣分依据） | "
-        f"N-gon {metrics.get('ngon_ratio', 0)}% | 非流形边 {metrics.get('non_manifold_edges', 0)} 条{nm_warn}"
+        f"N-gon {metrics.get('ngon_ratio', 0)}% | 非流形边 {metrics.get('non_manifold_edges', 0)} 条{nm_warn}{boundary_note}"
     )
 
     hidden_outliers = metrics.get("hidden_outliers") or []

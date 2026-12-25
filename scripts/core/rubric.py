@@ -98,20 +98,56 @@ class RubricConfig:
             "required": required,
         }
 
-    def validate_and_clamp_scores(self, track: str, raw_scores: Optional[Dict[str, Any]]) -> Dict[str, int]:
-        """强类型与边界裁剪，防止 LLM 输出超界分、负数或缺失维度"""
+    def validate_and_clamp_scores(
+        self,
+        track: str,
+        raw_scores: Optional[Dict[str, Any]],
+        strict: bool = False,
+    ) -> Dict[str, int]:
+        """
+        强类型与边界裁剪，防止 LLM 输出超界分、负数或缺失维度。
+        当 strict=True（AI 评分入库路径）时，若缺失任意维度或值非法，直接抛 ValueError 触发重试，严禁静默归零。
+        """
         dims = self.get_dimensions(track)
-        raw_scores = raw_scores if isinstance(raw_scores, dict) else {}
+        if not isinstance(raw_scores, dict):
+            if strict:
+                raise ValueError("LLM 返回的 scores 不是合法对象")
+            raw_scores = {}
+
         cleaned: Dict[str, int] = {}
+        missing_keys: List[str] = []
+        invalid_keys: List[str] = []
+
         for d in dims:
             key = d["key"]
             max_val = int(d.get("max", 10))
-            val = raw_scores.get(key, 0)
+            if key not in raw_scores or raw_scores.get(key) is None or raw_scores.get(key) == "":
+                if strict:
+                    missing_keys.append(key)
+                    continue
+                cleaned[key] = 0
+                continue
+
+            val = raw_scores.get(key)
             try:
-                num = int(round(float(val)))
+                fval = float(val)
+                if fval != fval or fval in (float("inf"), float("-inf")):
+                    raise ValueError("non-finite")
+                num = int(round(fval))
             except (TypeError, ValueError):
+                if strict:
+                    invalid_keys.append(f"{key}={val!r}")
+                    continue
                 num = 0
             cleaned[key] = max(0, min(max_val, num))
+
+        if strict and (missing_keys or invalid_keys):
+            err_parts = []
+            if missing_keys:
+                err_parts.append(f"缺失维度={missing_keys}")
+            if invalid_keys:
+                err_parts.append(f"非法分值={invalid_keys}")
+            raise ValueError("LLM 评分结构不完整（拒绝静默归零）: " + "; ".join(err_parts))
         return cleaned
 
     def get_class_exam_config(self, class_name: str) -> Dict[str, Any]:
