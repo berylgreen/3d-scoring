@@ -403,8 +403,10 @@ def main():
     draft_fbx = args[1] if len(args) > 1 else ""
     renders_dir = args[2] if len(args) > 2 else ""
     enable_clean = (args[3].strip().lower() not in ("0", "false", "no", "off")) if len(args) > 3 else True
+    metrics_only = (args[4].strip().lower() in ("1", "true", "yes", "on")) if len(args) > 4 else False
 
-    os.makedirs(renders_dir, exist_ok=True)
+    if renders_dir:
+        os.makedirs(renders_dir, exist_ok=True)
     result = {"status": "error", "renders": {}}
 
     try:
@@ -449,6 +451,13 @@ def main():
             final_metrics["removed_lights"] = removed_lights
         final_metrics["fbx_file"] = os.path.basename(final_fbx)
         final_metrics["fbx_size_mb"] = round(os.path.getsize(final_fbx) / (1024 * 1024), 2)
+
+        if metrics_only:
+            result.update(final_metrics)
+            result["status"] = "ok"
+            print(MARKER + json.dumps(result, ensure_ascii=False))
+            return
+
         _assign_clay_materials(visible_meshes or mesh_objs)
         cam = _create_camera(center, radius)
 

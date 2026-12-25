@@ -39,6 +39,8 @@ from core.data_loader import (
     find_video_file,
     resolve_onsite_class_exam,
     save_onsite_exam_entry,
+    normalize_weighted_items,
+    format_weighted_rubric_for_prompt,
 )
 from tools.inspect_fbx import inspect_work_folder, format_fbx_metrics_for_prompt
 from tools.render_onsite_fbx import (
@@ -114,6 +116,19 @@ class DualTrackEvaluator:
                     class_name=cls_name,
                     hint_title=exam_cfg.get("title") or cls_name,
                 )
+                item_schema = {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "name": {"type": "string"},
+                            "max_score": {"type": "integer"},
+                            "criteria": {"type": "string"},
+                        },
+                        "required": ["id", "name", "max_score", "criteria"],
+                    },
+                }
                 schema = {
                     "type": "object",
                     "properties": {
@@ -123,8 +138,10 @@ class DualTrackEvaluator:
                         "key_difficult_parts": {"type": "string"},
                         "details_and_accessories": {"type": "string"},
                         "checklist": {"type": "string"},
+                        "structure_items": item_schema,
+                        "detail_items": item_schema,
                     },
-                    "required": ["title", "checklist"],
+                    "required": ["title", "checklist", "structure_items", "detail_items"],
                 }
                 res = self.llm.generate_structured(prompt=prompt, schema=schema, files=[uploaded])
                 gen_title = str(res.get("title") or exam_cfg.get("title") or f"{cls_name}现场考察").strip()
@@ -138,6 +155,11 @@ class DualTrackEvaluator:
                     ]
                     gen_checklist = "；".join([p for p in parts if p])
 
+                s_max = next((int(d.get("max", 35)) for d in settings.RUBRIC.get_dimensions("onsite") if d.get("key") == "structure_proportion"), 35)
+                d_max = next((int(d.get("max", 35)) for d in settings.RUBRIC.get_dimensions("onsite") if d.get("key") == "details_props"), 35)
+                gen_s_items = normalize_weighted_items(res.get("structure_items"), s_max, "S")
+                gen_d_items = normalize_weighted_items(res.get("detail_items"), d_max, "D")
+
                 if gen_checklist:
                     entry = {
                         "title": gen_title,
@@ -146,8 +168,12 @@ class DualTrackEvaluator:
                         "auto_generated": True,
                         "checklist": gen_checklist,
                     }
+                    if gen_s_items:
+                        entry["structure_items"] = gen_s_items
+                    if gen_d_items:
+                        entry["detail_items"] = gen_d_items
                     saved_path = save_onsite_exam_entry(cls_name, entry)
-                    logger.info(f"  [考题预分析完成] {cls_name} · {gen_title} -> 已缓存至 {saved_path}")
+                    logger.info(f"  [考题预分析完成] {cls_name} · {gen_title} (结构{len(gen_s_items)}项/细节{len(gen_d_items)}项) -> 已缓存至 {saved_path}")
                     exam_cfg = resolve_onsite_class_exam(cls_name)
             except Exception as e:
                 logger.warning(f"  [考题预分析失败] {cls_name} 清单生成异常 ({e})，将降级为直接对照参考图评分。")
@@ -394,28 +420,89 @@ class DualTrackEvaluator:
             if not checklist_text:
                 checklist_text = "未提供预设文字清单，请直接以第 1 张 0_考题参考图 为唯一视觉基准，自主识别该考题的整体大型与比例、主体结构、核心造型难点部件及细部附属元素并逐项核查。"
 
+            s_items = exam_cfg.get("structure_items") or []
+            d_items = exam_cfg.get("detail_items") or []
+            weighted_block_raw = format_weighted_rubric_for_prompt(exam_cfg)
+            weighted_rubric_block = f"\n{weighted_block_raw}\n" if weighted_block_raw else ""
+
             prompt = prompts.MODELING_2026_ONSITE_PROMPT.format(
                 class_name=cls_name or "未知班级",
                 exam_title=exam_cfg.get("title", "现场考察"),
                 exam_checklist=checklist_text,
+                weighted_rubric_block=weighted_rubric_block,
                 student_id=work.get("student_id") or "未解析",
                 student_name=work.get("student_name") or "未解析",
                 onsite_metrics_text=onsite_metrics_text,
             )
+            schema_props: Dict[str, Any] = {
+                "scores": settings.RUBRIC.build_json_schema_for_scores("onsite"),
+                "workload_comment": {"type": "string"},
+                "comments": {"type": "string"},
+            }
+            schema_required = ["scores", "comments"]
+            if s_items or d_items:
+                schema_props["item_breakdown"] = {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {"type": "string"},
+                            "status": {"type": "string", "enum": ["完整", "部分", "缺失"]},
+                            "score": {"type": "integer"},
+                            "note": {"type": "string"},
+                        },
+                        "required": ["id", "status", "score"],
+                    },
+                }
+                schema_required.append("item_breakdown")
             schema = {
                 "type": "object",
-                "properties": {
-                    "scores": settings.RUBRIC.build_json_schema_for_scores("onsite"),
-                    "workload_comment": {"type": "string"},
-                    "comments": {"type": "string"},
-                },
-                "required": ["scores", "comments"],
+                "properties": schema_props,
+                "required": schema_required,
             }
 
             result = self.llm.generate_structured(prompt=prompt, schema=schema, files=uploaded_files)
             cleaned_scores = settings.RUBRIC.validate_and_clamp_scores("onsite", result.get("scores"), strict=True)
             comments = str(result.get("comments", "") or "")
             workload_comment = str(result.get("workload_comment", "") or "")
+
+            # 若启用了构件级加权得分表，严格核验每项子分并由 Python 自动聚合求和，防止 LLM 口算漂移
+            if s_items or d_items:
+                raw_bd = result.get("item_breakdown")
+                if not isinstance(raw_bd, list):
+                    raise ValueError("启用构件级加权得分表时缺少 item_breakdown 数组")
+                bd_map = {str(x.get("id") or "").strip(): x for x in raw_bd if isinstance(x, dict) and x.get("id")}
+                detail_lines: List[str] = []
+
+                def _sum_group(items_def: List[Dict[str, Any]], dim_key: str) -> int:
+                    total_sub = 0
+                    missing_ids = []
+                    for it in items_def:
+                        iid = it["id"]
+                        imax = int(it["max_score"])
+                        rec = bd_map.get(iid)
+                        if rec is None or rec.get("score") is None:
+                            missing_ids.append(iid)
+                            continue
+                        try:
+                            sc = int(round(float(rec["score"])))
+                        except (TypeError, ValueError):
+                            raise ValueError(f"构件子项 {iid} 分值非法: {rec.get('score')!r}")
+                        sc = max(0, min(imax, sc))
+                        total_sub += sc
+                        st_lbl = str(rec.get("status") or "").strip()
+                        note = str(rec.get("note") or "").strip()
+                        detail_lines.append(f"- [{iid}] {it['name']}: {sc}/{imax} ({st_lbl})" + (f" · {note}" if note else ""))
+                    if missing_ids:
+                        raise ValueError(f"item_breakdown 缺失子项 {missing_ids} (dim={dim_key})")
+                    return total_sub
+
+                if s_items:
+                    cleaned_scores["structure_proportion"] = _sum_group(s_items, "structure_proportion")
+                if d_items:
+                    cleaned_scores["details_props"] = _sum_group(d_items, "details_props")
+                if detail_lines:
+                    comments = (comments + "\n\n【构件级核查明细】\n" + "\n".join(detail_lines)).strip()
 
             self.storage.save_ai_grading(
                 work_id=work["work_id"],

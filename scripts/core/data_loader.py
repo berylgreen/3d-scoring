@@ -352,6 +352,95 @@ def _discover_class_reference_image(class_name: str) -> Tuple[str, str]:
     return "", ""
 
 
+def normalize_weighted_items(
+    raw_items: Any,
+    target_total: int,
+    id_prefix: str = "I",
+) -> List[Dict[str, Any]]:
+    """
+    将构件级加权核查项列表规范化，确保整数满分之和严格等于 target_total（如 35 分）。
+    """
+    if not isinstance(raw_items, list):
+        return []
+    parsed: List[Dict[str, Any]] = []
+    for idx, it in enumerate(raw_items, 1):
+        if not isinstance(it, dict):
+            continue
+        name = str(it.get("name") or "").strip()
+        if not name:
+            continue
+        criteria = str(it.get("criteria") or "").strip()
+        item_id = str(it.get("id") or f"{id_prefix}{idx}").strip()
+        try:
+            weight = float(it.get("max_score", 0))
+        except (TypeError, ValueError):
+            weight = 0.0
+        if weight <= 0:
+            weight = 1.0
+        parsed.append({
+            "id": item_id,
+            "name": name,
+            "raw_weight": weight,
+            "criteria": criteria,
+        })
+    if not parsed:
+        return []
+
+    total_w = sum(p["raw_weight"] for p in parsed)
+    exact = [p["raw_weight"] / total_w * target_total for p in parsed]
+    floors = [max(1, int(val)) for val in exact]
+    # 保证总和精确等于 target_total（最大余数法调整）
+    diff = target_total - sum(floors)
+    if diff > 0:
+        order = sorted(range(len(parsed)), key=lambda i: exact[i] - floors[i], reverse=True)
+        for k in range(diff):
+            floors[order[k % len(order)]] += 1
+    elif diff < 0:
+        order = sorted(range(len(parsed)), key=lambda i: (floors[i], exact[i] - floors[i]), reverse=True)
+        rem = -diff
+        for i in order:
+            if rem <= 0:
+                break
+            can_sub = floors[i] - 1
+            if can_sub > 0:
+                take = min(can_sub, rem)
+                floors[i] -= take
+                rem -= take
+
+    return [
+        {
+            "id": parsed[i]["id"],
+            "name": parsed[i]["name"],
+            "max_score": floors[i],
+            "criteria": parsed[i]["criteria"],
+        }
+        for i in range(len(parsed))
+    ]
+
+
+def format_weighted_rubric_for_prompt(exam_cfg: Dict[str, Any]) -> str:
+    """将分班构件级加权得分表格式化为 Prompt 区块（无加权项时返回空字符串）"""
+    s_items = exam_cfg.get("structure_items") or []
+    d_items = exam_cfg.get("detail_items") or []
+    if not s_items and not d_items:
+        return ""
+
+    lines = ["【本班构件级加权得分表（⚠️ 必须按以下子项逐项给分，系统将自动聚合求和，严禁超项满分）】"]
+    if s_items:
+        s_sum = sum(int(i.get("max_score", 0)) for i in s_items)
+        lines.append(f"A. 结构比例子项（合计 {s_sum} 分 -> 对应 structure_proportion）:")
+        for it in s_items:
+            crit = f" — 核查要点: {it['criteria']}" if it.get("criteria") else ""
+            lines.append(f"  - [{it['id']}] {it['name']} (0~{it['max_score']}分){crit}")
+    if d_items:
+        d_sum = sum(int(i.get("max_score", 0)) for i in d_items)
+        lines.append(f"B. 细节与完整度子项（合计 {d_sum} 分 -> 对应 details_props）:")
+        for it in d_items:
+            crit = f" — 核查要点: {it['criteria']}" if it.get("criteria") else ""
+            lines.append(f"  - [{it['id']}] {it['name']} (0~{it['max_score']}分){crit}")
+    return "\n".join(lines)
+
+
 def resolve_onsite_class_exam(class_name: str) -> Dict[str, Any]:
     """
     统一解析指定班级的现场考察考题配置（支持每班独立参考图与自动清单缓存）：
@@ -394,12 +483,17 @@ def resolve_onsite_class_exam(class_name: str) -> Dict[str, Any]:
     cached_sha = str(yaml_entry.get("image_sha256") or "")
     image_changed = bool(ref_img and cached_sha and current_sha and cached_sha != current_sha)
 
-    # 3. 确定 title 与 checklist
+    # 3. 确定 title、checklist 与构件级加权得分表
     checklist = ""
     if not image_changed and yaml_entry.get("checklist"):
         checklist = str(yaml_entry.get("checklist") or "").strip()
     elif not image_changed and rubric_entry.get("checklist"):
         checklist = str(rubric_entry.get("checklist") or "").strip()
+
+    s_max = next((int(d.get("max", 35)) for d in settings.RUBRIC.get_dimensions("onsite") if d.get("key") == "structure_proportion"), 35)
+    d_max = next((int(d.get("max", 35)) for d in settings.RUBRIC.get_dimensions("onsite") if d.get("key") == "details_props"), 35)
+    structure_items = normalize_weighted_items(yaml_entry.get("structure_items"), s_max, "S") if not image_changed else []
+    detail_items = normalize_weighted_items(yaml_entry.get("detail_items"), d_max, "D") if not image_changed else []
 
     title = (
         (str(yaml_entry.get("title") or "").strip() if not image_changed else "")
@@ -416,6 +510,8 @@ def resolve_onsite_class_exam(class_name: str) -> Dict[str, Any]:
         "title": title,
         "reference_image": ref_img,
         "checklist": checklist,
+        "structure_items": structure_items,
+        "detail_items": detail_items,
         "image_sha256": current_sha,
         "needs_checklist_gen": needs_checklist_gen,
         "source": source,

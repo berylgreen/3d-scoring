@@ -546,6 +546,8 @@ ONSITE_REFERENCE_ANALYSIS_PROMPT = """
 5. `details_and_accessories`：可辨识的表面细部刻画以及附属部件/配景元素清单（尽量注明显著数量或形态特征，便于核对完成度）。
 6. `checklist`：将以上 4 项浓缩为一段结构化单行/分号分隔的核查清单，格式示例：
    `整体大型与布局(...); 主体结构与比例(...); 核心难点部件(...); 细部与附属元素(...)`
+7. `structure_items`：将「结构比例（满分 35 分）」拆解为 **3~4 个互斥且可独立核查的子项**，所有项的 `max_score` 整数之和**必须严格等于 35**。
+8. `detail_items`：将「细节与完整度（满分 35 分）」拆解为 **3~5 个互斥且可独立核查的子项**（覆盖核心难点部件、表面细部与附属元素），所有项的 `max_score` 整数之和**必须严格等于 35**。
 
 【输出格式】
 仅返回纯 JSON，不要包含 Markdown 代码块：
@@ -555,7 +557,17 @@ ONSITE_REFERENCE_ANALYSIS_PROMPT = """
     "main_structure": "...",
     "key_difficult_parts": "...",
     "details_and_accessories": "...",
-    "checklist": "整体大型与布局(...); 主体结构与比例(...); 核心难点部件(...); 细部与附属元素(...)"
+    "checklist": "整体大型与布局(...); 主体结构与比例(...); 核心难点部件(...); 细部与附属元素(...)",
+    "structure_items": [
+        {{"id": "S1", "name": "整体大型与空间布局", "max_score": 12, "criteria": "轮廓比例与空间关系准确"}},
+        {{"id": "S2", "name": "主体核心结构", "max_score": 13, "criteria": "主部件形态与体块层级准确"}},
+        {{"id": "S3", "name": "次要结构衔接比例", "max_score": 10, "criteria": "附属结构位置与比例协调"}}
+    ],
+    "detail_items": [
+        {{"id": "D1", "name": "核心造型难点部件1", "max_score": 12, "criteria": "难点结构形态完整清晰"}},
+        {{"id": "D2", "name": "表面结构细部刻画", "max_score": 11, "criteria": "转折、边框、层级细节到位"}},
+        {{"id": "D3", "name": "附属元素与配景完整度", "max_score": 12, "criteria": "核心配景或附属部件齐全"}}
+    ]
 }}
 """
 
@@ -571,6 +583,7 @@ MODELING_2026_ONSITE_PROMPT = """
 【本班考题与造型核查清单】
 - 班级与考题: {class_name} · {exam_title}
 - 核心核查清单: {exam_checklist}
+{weighted_rubric_block}
 
 【当前考生信息】
 - 学号: {student_id} | 姓名: {student_name}

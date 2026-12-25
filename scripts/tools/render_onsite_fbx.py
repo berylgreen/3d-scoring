@@ -36,8 +36,9 @@ def _run_blender_onsite(
     renders_dir: str,
     timeout_sec: int = 120,
     enable_clean: bool = True,
+    metrics_only: bool = False,
 ) -> Dict[str, Any]:
-    """底层调用 Blender 5.3 执行单次现场考察出图与几何体检"""
+    """底层调用 Blender 5.3 执行单次现场考察出图与几何体检（支持 metrics_only 仅刷新指标）"""
     blender_exe = settings.BLENDER_EXE
     if not blender_exe or not os.path.exists(blender_exe):
         return {"status": "skipped", "error": f"未找到 Blender: {blender_exe}"}
@@ -53,6 +54,7 @@ def _run_blender_onsite(
         draft_fbx or "",
         renders_dir,
         "1" if enable_clean else "0",
+        "1" if metrics_only else "0",
     ]
     last_err = {"status": "error", "error": "Blender 执行失败"}
     for attempt in range(2):
@@ -81,6 +83,7 @@ def render_and_inspect_onsite(
     timeout_sec: int = 120,
     allow_max_reexport: bool = True,
     enable_clean: bool = True,
+    metrics_only: bool = False,
 ) -> Dict[str, Any]:
     """
     调用 Blender 5.3 为单个学生的现场考察作品生成白模/线框多视角图并返回几何+演进指标。
@@ -123,7 +126,14 @@ def render_and_inspect_onsite(
     if not final_fbx or not os.path.exists(final_fbx):
         return {"status": "missing", "poly_count": 0, "error": "未找到终稿 .fbx 文件（仅交了 .max 或命名缺失）"}
 
-    metrics = _run_blender_onsite(final_fbx, draft_fbx, renders_dir, timeout_sec=timeout_sec, enable_clean=enable_clean)
+    metrics = _run_blender_onsite(
+        final_fbx,
+        draft_fbx,
+        renders_dir,
+        timeout_sec=timeout_sec,
+        enable_clean=enable_clean,
+        metrics_only=metrics_only,
+    )
     if metrics.get("status") == "ok" and turbosmooth_replaced:
         metrics["turbosmooth_replaced"] = True
 

@@ -191,6 +191,12 @@
                     <option value="all">显示全部</option>
                     <option value="unconfirmed">仅未确认</option>
                     <option value="confirmed">仅已确认</option>
+                    <option value="risk_any">⚠️ 全部高风险待复核</option>
+                    <option value="suspected_duplicate">🔍 疑似几何雷同</option>
+                    <option value="high_score">🏆 拔尖高分 (≥90)</option>
+                    <option value="low_score">📉 预警低分 (≤65)</option>
+                    <option value="draft_only">📄 仅交初稿兜底</option>
+                    <option value="cleaned_scene">🧹 触发离群物/底板清理</option>
                     <option value="uses_ai">使用了 AI 工具</option>
                     <option value="blender">包含 Blender 文件</option>
                 </select>
@@ -606,6 +612,10 @@
             let filtered = [...allWorks];
             if (filterType === 'unconfirmed') filtered = filtered.filter(w => !w.confirmed);
             else if (filterType === 'confirmed') filtered = filtered.filter(w => w.confirmed);
+            else if (filterType === 'risk_any') filtered = filtered.filter(w => Array.isArray(w.risk_flags) && w.risk_flags.length > 0);
+            else if (['suspected_duplicate', 'high_score', 'low_score', 'draft_only', 'cleaned_scene'].includes(filterType)) {
+                filtered = filtered.filter(w => Array.isArray(w.risk_flags) && w.risk_flags.includes(filterType));
+            }
             else if (filterType === 'uses_ai') filtered = filtered.filter(w => w.uses_ai);
             else if (filterType === 'blender') filtered = filtered.filter(w => w.is_blender);
 
@@ -657,6 +667,22 @@
 
                 const thumbUrl = `/api/thumbnail/${encodeURIComponent(w.work_id)}`;
                 const detailUrl = `/detail/${encodeURIComponent(w.work_id)}`;
+                const flags = Array.isArray(w.risk_flags) ? w.risk_flags : [];
+                const peers = Array.isArray(w.similar_peers) ? w.similar_peers : [];
+                const riskBadges = [];
+                if (flags.includes('suspected_duplicate')) {
+                    const peerNames = peers.map(p => `${p.peer_student_id || ''} ${p.peer_name || ''}`.trim()).join('、');
+                    riskBadges.push(`<span style="background:#fee2e2;color:#b91c1c;padding:1px 6px;border-radius:4px;font-size:0.72rem;" title="疑似雷同对象: ${esc(peerNames)}">🔍疑似雷同</span>`);
+                }
+                if (flags.includes('draft_only')) {
+                    riskBadges.push(`<span style="background:#fef3c7;color:#b45309;padding:1px 6px;border-radius:4px;font-size:0.72rem;" title="缺失终稿，当前由初稿兜底渲染">📄仅初稿</span>`);
+                }
+                if (flags.includes('cleaned_scene')) {
+                    riskBadges.push(`<span style="background:#e0f2fe;color:#0369a1;padding:1px 6px;border-radius:4px;font-size:0.72rem;" title="渲染时自动隐藏了离群物或参考底板">🧹已清理</span>`);
+                }
+                const riskRowHtml = riskBadges.length
+                    ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">${riskBadges.join('')}</div>`
+                    : '';
                 return `
                 <div class="group-card" data-work-id="${esc(w.work_id)}">
                     <a class="card-thumbnail" href="${detailUrl}" title="点击图片查看详情"><img src="${thumbUrl}" alt="预览" loading="lazy" onerror="this.style.display='none'"></a>
@@ -670,6 +696,7 @@
                             ${studentIdHtml}
                             ${polyBadge}
                         </div>
+                        ${riskRowHtml}
                     </div>
                 </div>`;
             }).join('');

@@ -33,6 +33,7 @@ from core.storage import get_storage
 from tools.inspect_fbx import inspect_work_folder
 from tools.max_reexport_fbx import export_fbx_from_max
 from tools.render_onsite_fbx import render_and_inspect_onsite
+from tools.detect_onsite_plagiarism import detect_onsite_similarity_map
 
 app = Flask(__name__)
 app.config["JSON_AS_ASCII"] = False
@@ -468,6 +469,36 @@ def api_grading_stop():
     return jsonify({"success": True})
 
 
+def _attach_risk_metadata(works: list[dict], all_onsite_works: list[dict] | None = None) -> None:
+    """为作品附加高风险复核标签 (risk_flags) 与同班疑似几何雷同对象 (similar_peers)"""
+    onsite_pool = all_onsite_works if all_onsite_works is not None else [w for w in works if w.get("track") == "onsite"]
+    sim_map = detect_onsite_similarity_map(onsite_pool) if onsite_pool else {}
+
+    for w in works:
+        flags: list[str] = []
+        total = float(w.get("total_score") or 0)
+        if w.get("graded"):
+            if total >= 90:
+                flags.append("high_score")
+            elif total <= 65:
+                flags.append("low_score")
+
+        peers = sim_map.get(w["work_id"], [])
+        if peers:
+            flags.append("suspected_duplicate")
+
+        if w.get("track") == "onsite":
+            om = w.get("onsite_meta") or {}
+            if om and not om.get("has_final", True):
+                flags.append("draft_only")
+            m = w.get("fbx_metrics") or {}
+            if (m.get("hidden_outliers") or []) or (m.get("hidden_ref_planes") or []):
+                flags.append("cleaned_scene")
+
+        w["risk_flags"] = flags
+        w["similar_peers"] = peers
+
+
 @app.route("/api/works")
 def api_works():
     track = request.args.get("track", "individual")
@@ -488,6 +519,7 @@ def api_works():
             sync_disk_to_db()
             works = storage.list_works(track=None)
 
+    _attach_risk_metadata(works)
     works.sort(key=lambda x: (x.get("total_score", 0), x.get("folder_name", "")), reverse=True)
     return jsonify({"success": True, "data": works})
 
@@ -539,6 +571,10 @@ def api_work_detail(work_id):
 
     folder_path = work["folder_path"]
     track = work["track"]
+    if track == "onsite":
+        _attach_risk_metadata([work], all_onsite_works=storage.list_works(track="onsite"))
+    else:
+        _attach_risk_metadata([work], all_onsite_works=[])
 
     docx_path = find_docx_file(folder_path) if track != "onsite" else None
     docx_html = extract_docx_content(docx_path, as_html=True) if docx_path else (

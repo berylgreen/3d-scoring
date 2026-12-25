@@ -310,9 +310,14 @@
             if (metrics.hidden_ref_planes && metrics.hidden_ref_planes.length) {
                 cleanNotes.push(`已隐藏参考底板: ${esc(metrics.hidden_ref_planes.slice(0, 6).join(', '))}`);
             }
-            const cleanHtml = cleanNotes.length
-                ? `<div style="margin-top:4px;color:var(--warning-strong);font-size:0.8rem;">🧹 ${cleanNotes.join(' · ')}</div>`
+            const peers = (currentData && currentData.work && Array.isArray(currentData.work.similar_peers))
+                ? currentData.work.similar_peers : [];
+            const simHtml = peers.length
+                ? `<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(239,68,68,0.1);color:#dc2626;font-size:0.8rem;">🔍 疑似几何雷同: ${peers.map(p => `<a href="/detail/${encodeURIComponent(p.peer_work_id)}" target="_blank" style="color:inherit;font-weight:600;text-decoration:underline;">${esc(p.peer_student_id || '')} ${esc(p.peer_name || '')}</a> (${esc(p.level)} · ${esc(p.reason)})`).join('； ')}</div>`
                 : '';
+            const cleanHtml = (cleanNotes.length
+                ? `<div style="margin-top:4px;color:var(--warning-strong);font-size:0.8rem;">🧹 ${cleanNotes.join(' · ')}</div>`
+                : '') + simHtml;
             box.innerHTML = `
                 <div class="fbx-grid">
                     <div class="fbx-metric"><span>总面数</span><b>${(metrics.poly_count || 0).toLocaleString()}</b></div>
