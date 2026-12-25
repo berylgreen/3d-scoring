@@ -227,6 +227,16 @@ def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> List[str]:
     return extracted
 
 
+def resolve_onsite_reference_image(ref_img: str) -> str:
+    """解析现场考察参考图路径：相对路径相对于 data_dir/现场考察/ 解析，绝对路径原样保留"""
+    if not ref_img:
+        return ""
+    p = Path(ref_img)
+    if p.is_absolute():
+        return os.path.normpath(str(p))
+    return os.path.normpath(str(settings.ONSITE_WORKS_DIR / p))
+
+
 def collect_onsite_works_from_disk() -> List[Dict]:
     """
     扫描 data_dir/现场考察/ 下的分班目录（优先 1班_output / 2班_output，其次 1班 / 2班），
@@ -256,7 +266,7 @@ def collect_onsite_works_from_disk() -> List[Dict]:
     for cls_name, dir_list in sorted(class_dirs.items()):
         exam_cfg = settings.RUBRIC.get_class_exam_config(cls_name)
         exam_title = exam_cfg.get("title", f"{cls_name}现场考察")
-        ref_img = exam_cfg.get("reference_image", "")
+        ref_img = resolve_onsite_reference_image(exam_cfg.get("reference_image", ""))
 
         # 按学号合并归组同班全部目录下的 zip（自动结合目录名推断初稿/终稿阶段）
         grouped: Dict[str, Dict] = {}
@@ -634,7 +644,13 @@ def find_effect_images(folder_path: str, track: str = "individual", onsite_meta:
 
     if track == "onsite":
         renders_dir = Path(onsite_meta.get("renders_dir", "")) if onsite_meta else Path(folder_path) / "renders"
-        ref_img = (onsite_meta or {}).get("reference_image", "")
+        cls_name = (onsite_meta or {}).get("class_name", "")
+        cfg_ref = (
+            resolve_onsite_reference_image(settings.RUBRIC.get_class_exam_config(cls_name).get("reference_image", ""))
+            if cls_name else ""
+        )
+        meta_ref = resolve_onsite_reference_image((onsite_meta or {}).get("reference_image", ""))
+        ref_img = cfg_ref if (cfg_ref and os.path.exists(cfg_ref)) else meta_ref
         expected_files = [
             ref_img if ref_img and os.path.exists(ref_img) else "",
             str(renders_dir / "1_终稿主视角白模.png") if (renders_dir / "1_终稿主视角白模.png").exists() else "",
